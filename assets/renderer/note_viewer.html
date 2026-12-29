@@ -1,0 +1,459 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0" />
+  <link rel="stylesheet" href="katex.min.css" />
+  <link id="hljs-light" rel="stylesheet" href="hljs-light.min.css" />
+  <link id="hljs-dark" rel="stylesheet" href="hljs-dark.min.css" disabled />
+  <style>
+    :root {
+      --bg: #ffffff;
+      --fg: #1f1f1f;
+      --fg-muted: #5f6368;
+      --primary: #1a73e8;
+      --primary-soft: rgba(26, 115, 232, 0.12);
+      --surface-subtle: #f5f7fa;
+      --border: #e0e3e7;
+      --mark-bg: rgba(251, 188, 4, 0.28);
+      --font-size: 16px;
+      --line-height: 1.75;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      font-size: var(--font-size);
+      line-height: var(--line-height);
+      -webkit-font-smoothing: antialiased;
+      word-break: break-word;
+      overflow-x: hidden;
+    }
+
+    #root {
+      padding: 4px 2px 48px;
+      max-width: 100%;
+    }
+
+    h1, h2, h3, h4, h5, h6 {
+      color: var(--fg);
+      font-weight: 700;
+      line-height: 1.35;
+      margin: 1.45em 0 0.6em;
+      letter-spacing: -0.01em;
+    }
+    h1 { font-size: 1.65em; margin-top: 0.2em; padding-bottom: 0.3em; border-bottom: 1px solid var(--border); }
+    h2 { font-size: 1.35em; }
+    h3 { font-size: 1.15em; }
+    p { margin: 0.75em 0; }
+    ul, ol { padding-left: 1.5em; margin: 0.6em 0; }
+    li { margin: 0.3em 0; }
+    hr { border: 0; border-top: 1px solid var(--border); margin: 1.5em 0; }
+
+    a { color: var(--primary); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    a.wikilink {
+      display: inline;
+      padding: 1px 6px;
+      border-radius: 6px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-weight: 500;
+      text-decoration: none;
+    }
+    a.wikilink.unresolved {
+      opacity: 0.65;
+      border-bottom: 1px dashed var(--primary);
+      background: transparent;
+      padding: 0 2px;
+    }
+
+    mark {
+      background: var(--mark-bg);
+      color: inherit;
+      padding: 1px 4px;
+      border-radius: 4px;
+    }
+
+    /* Math display overflow protection on narrow mobile screens */
+    .math-block {
+      margin: 1em 0;
+      padding: 6px 4px;
+      overflow-x: auto;
+      overflow-y: hidden;
+      text-align: center;
+      -webkit-overflow-scrolling: touch;
+    }
+    .katex { font-size: 1.06em; }
+
+    /* Tables */
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      margin: 1em 0;
+      -webkit-overflow-scrolling: touch;
+    }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      min-width: 320px;
+      font-size: 0.94em;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 8px 12px;
+      text-align: left;
+    }
+    th {
+      background: var(--surface-subtle);
+      font-weight: 600;
+    }
+
+    /* Inline & Fenced Code */
+    code:not(pre code) {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 1px 5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.88em;
+    }
+    pre {
+      position: relative;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+      overflow-x: auto;
+      margin: 1em 0;
+      font-size: 0.88em;
+      line-height: 1.55;
+    }
+    pre code {
+      background: transparent !important;
+      padding: 0 !important;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    /* Blockquote & Obsidian Callouts */
+    blockquote {
+      margin: 1em 0;
+      padding: 8px 14px;
+      border-left: 3.5px solid var(--primary);
+      background: var(--surface-subtle);
+      border-radius: 0 12px 12px 0;
+      color: var(--fg);
+    }
+    .callout {
+      margin: 1em 0;
+      border-radius: 14px;
+      border: 1px solid var(--callout-border, var(--border));
+      background: var(--callout-bg, var(--surface-subtle));
+      padding: 12px 16px;
+    }
+    .callout-title {
+      font-weight: 700;
+      font-size: 0.95em;
+      color: var(--callout-accent, var(--primary));
+      margin-bottom: 6px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+    .callout-body > :first-child { margin-top: 0; }
+    .callout-body > :last-child { margin-bottom: 0; }
+    .callout[data-type="tip"], .callout[data-type="hint"] {
+      --callout-accent: #1e8e3e;
+      --callout-bg: rgba(30, 142, 62, 0.08);
+      --callout-border: rgba(30, 142, 62, 0.25);
+    }
+    .callout[data-type="warning"], .callout[data-type="caution"] {
+      --callout-accent: #e37400;
+      --callout-bg: rgba(227, 116, 0, 0.09);
+      --callout-border: rgba(227, 116, 0, 0.28);
+    }
+    .callout[data-type="danger"], .callout[data-type="error"] {
+      --callout-accent: #d93025;
+      --callout-bg: rgba(217, 48, 37, 0.09);
+      --callout-border: rgba(217, 48, 37, 0.28);
+    }
+    .callout[data-type="theorem"], .callout[data-type="important"], .callout[data-type="abstract"] {
+      --callout-accent: #7b52ab;
+      --callout-bg: rgba(123, 82, 171, 0.09);
+      --callout-border: rgba(123, 82, 171, 0.28);
+    }
+
+    img.obs-img, img {
+      max-width: 100%;
+      height: auto;
+      border-radius: 12px;
+      margin: 0.6em 0;
+      display: block;
+    }
+    .dark-soft-img img {
+      filter: brightness(0.92) contrast(0.96);
+    }
+  </style>
+</head>
+<body>
+  <article id="root"></article>
+
+  <script src="katex.min.js"></script>
+  <script src="mhchem.min.js"></script>
+  <script src="marked.min.js"></script>
+  <script src="purify.min.js"></script>
+  <script src="highlight.min.js"></script>
+  <script>
+    (function () {
+      function sendToHost(payload) {
+        const msg = JSON.stringify(payload);
+        if (window.ShiyiBridge && typeof window.ShiyiBridge.postMessage === "function") {
+          window.ShiyiBridge.postMessage(msg);
+        } else if (window.parent && window.parent !== window) {
+          window.parent.postMessage(msg, "*");
+        }
+      }
+
+      function slugifyHeading(text) {
+        let s = String(text || "").replace(/[*_`~\[\]()<>\"']/g, "").trim().toLowerCase();
+        s = s.replace(/\s+/g, "-");
+        s = s.replace(/[^\w\-\u4e00-\u9fff]/g, "");
+        return s || "section";
+      }
+
+      function stripFrontmatter(md) {
+        return md.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "");
+      }
+
+      function resolveAssetSrc(rawTarget, assetUrls, serverBaseUrl) {
+        const clean = rawTarget.replace(/^\.\//, "").trim();
+        const direct = assetUrls[clean] || assetUrls[clean.split("/").pop()];
+        if (!direct) return null;
+        if (/^https?:\/\//i.test(direct) || direct.startsWith("data:")) return direct;
+        return (serverBaseUrl || "").replace(/\/+$/, "") + direct;
+      }
+
+      function renderMarkdownWithObsidian(rawMd, opts) {
+        const assetUrls = opts.assetUrls || {};
+        const resolvedLinks = opts.resolvedLinks || {};
+        const serverBaseUrl = opts.serverBaseUrl || "";
+        let text = stripFrontmatter(String(rawMd || "")).replace(/\r\n/g, "\n");
+
+        // 1. Protect fenced & inline code blocks before math/Obsidian transforms
+        const codeStashes = [];
+        text = text.replace(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/g, (m) => {
+          const idx = codeStashes.length;
+          codeStashes.push(m);
+          return `SHIYICODEBLOCK${idx}END`;
+        });
+        text = text.replace(/(`[^`\n]+`)/g, (m) => {
+          const idx = codeStashes.length;
+          codeStashes.push(m);
+          return `SHIYICODEBLOCK${idx}END`;
+        });
+
+        // 2. Render KaTeX display & inline math into protected placeholders
+        const mathStashes = [];
+        function stashMath(expr, displayMode) {
+          let html = "";
+          try {
+            html = window.katex.renderToString(expr.trim(), {
+              displayMode,
+              throwOnError: false,
+              strict: false,
+              trust: false,
+            });
+          } catch (e) {
+            html = `<code>${expr}</code>`;
+          }
+          const wrapped = displayMode ? `<div class="math-block">${html}</div>` : html;
+          const idx = mathStashes.length;
+          mathStashes.push(wrapped);
+          return `SHIYIMATH${idx}END`;
+        }
+
+        text = text.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr) => stashMath(expr, true));
+        text = text.replace(/\\\[([\s\S]+?)\\\]/g, (_, expr) => stashMath(expr, true));
+        text = text.replace(/(?<!\\)\$(?!\$)([^\n$]+?)(?<!\\)\$(?!\$)/g, (_, expr) => stashMath(expr, false));
+        text = text.replace(/\\\((.+?)\\\)/g, (_, expr) => stashMath(expr, false));
+
+        // 3. Transform Obsidian embeds ![[image.png|width]]
+        text = text.replace(/!\[\[([^\]\n]+)\]\]/g, (_, inner) => {
+          const parts = inner.split("|");
+          const target = parts[0].trim();
+          const sizeHint = parts[1] ? parts[1].trim() : "";
+          const src = resolveAssetSrc(target, assetUrls, serverBaseUrl);
+          if (!src) {
+            return `<span class="wikilink unresolved">[附件: ${target}]</span>`;
+          }
+          const widthAttr = /^\d+$/.test(sizeHint) ? ` style="width:${sizeHint}px"` : "";
+          return `<img class="obs-img" src="${src}" alt="${target}"${widthAttr} />`;
+        });
+
+        // 4. Transform Obsidian [[WikiLinks]]
+        text = text.replace(/(?<!!)\[\[([^\]\n]+)\]\]/g, (_, inner) => {
+          const parts = inner.split("|");
+          const rawTarget = parts[0].trim();
+          const alias = parts[1] ? parts[1].trim() : "";
+          const noteKey = rawTarget.split("#")[0].trim();
+          const label = alias || rawTarget;
+          const isResolved = !noteKey || Boolean(resolvedLinks[noteKey]);
+          const cls = isResolved ? "wikilink" : "wikilink unresolved";
+          const safeTarget = rawTarget.replace(/"/g, "&quot;");
+          return `<a class="${cls}" href="#wikilink" data-target="${safeTarget}">${label}</a>`;
+        });
+
+        // 5. Transform Obsidian ==highlight==
+        text = text.replace(/==([^=\n]+)==/g, "<mark>$1</mark>");
+
+        // 6. Restore code blocks and parse Markdown
+        text = text.replace(/SHIYICODEBLOCK(\d+)END/g, (_, idx) => codeStashes[Number(idx)] || "");
+        const dirtyHtml = window.marked.parse(text, { gfm: true, breaks: false });
+
+        // 7. Sanitize HTML via DOMPurify before restoring trusted KaTeX output
+        const cleanHtml = window.DOMPurify.sanitize(dirtyHtml, {
+          ADD_ATTR: ["data-target", "style", "class"],
+        });
+
+        const finalHtml = cleanHtml.replace(/SHIYIMATH(\d+)END/g, (_, idx) => mathStashes[Number(idx)] || "");
+        const root = document.getElementById("root");
+        root.innerHTML = finalHtml;
+
+        // 8. Assign deduplicated heading slugs matching backend TOC
+        const slugCounts = {};
+        root.querySelectorAll("h1, h2, h3, h4, h5, h6").forEach((h) => {
+          const base = slugifyHeading(h.textContent);
+          const count = slugCounts[base] || 0;
+          slugCounts[base] = count + 1;
+          h.id = count === 0 ? base : `${base}-${count}`;
+        });
+
+        // 9. Wrap tables for clean horizontal scrolling
+        root.querySelectorAll("table").forEach((tbl) => {
+          const wrap = document.createElement("div");
+          wrap.className = "table-wrap";
+          tbl.parentNode.insertBefore(wrap, tbl);
+          wrap.appendChild(tbl);
+        });
+
+        // 10. Transform Obsidian Callouts: > [!type] Title
+        root.querySelectorAll("blockquote").forEach((bq) => {
+          const firstP = bq.querySelector("p");
+          if (!firstP) return;
+          const html = firstP.innerHTML.trim();
+          const match = html.match(/^\[!([a-zA-Z0-9_-]+)\]([+-])?(?:\s+([^\n<]*))?(?:<br\s*\/?>|\n)?([\s\S]*)$/i);
+          if (!match) return;
+          const type = match[1].toLowerCase();
+          const fold = match[2] || "";
+          const title = (match[3] || type.toUpperCase()).trim();
+          const restFirstP = (match[4] || "").trim();
+
+          const wrapper = document.createElement(fold ? "details" : "div");
+          wrapper.className = "callout";
+          wrapper.setAttribute("data-type", type);
+          if (fold === "+") wrapper.setAttribute("open", "");
+
+          const titleEl = document.createElement(fold ? "summary" : "div");
+          titleEl.className = "callout-title";
+          titleEl.textContent = title;
+          wrapper.appendChild(titleEl);
+
+          const bodyEl = document.createElement("div");
+          bodyEl.className = "callout-body";
+          if (restFirstP) {
+            const p = document.createElement("p");
+            p.innerHTML = restFirstP;
+            bodyEl.appendChild(p);
+          }
+          Array.from(bq.children).slice(1).forEach((child) => bodyEl.appendChild(child));
+          wrapper.appendChild(bodyEl);
+          bq.replaceWith(wrapper);
+        });
+
+        // 11. Syntax highlight code blocks
+        if (window.hljs) {
+          root.querySelectorAll("pre code").forEach((el) => {
+            try { window.hljs.highlightElement(el); } catch (_) {}
+          });
+        }
+
+        // 12. Bind wikilink & image clicks
+        root.querySelectorAll("a.wikilink").forEach((a) => {
+          a.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            const target = a.getAttribute("data-target") || "";
+            if (target.startsWith("#")) {
+              window.scrollToHeading(slugifyHeading(target.slice(1)));
+            } else {
+              sendToHost({ type: "wikilink", target });
+            }
+          });
+        });
+
+        // Resolve relative markdown ![](img.png) images as well
+        root.querySelectorAll("img").forEach((img) => {
+          const rawSrc = img.getAttribute("src") || "";
+          if (!/^https?:\/\//i.test(rawSrc) && !rawSrc.startsWith("data:")) {
+            const resolved = resolveAssetSrc(rawSrc, assetUrls, serverBaseUrl);
+            if (resolved) img.setAttribute("src", resolved);
+          }
+          img.addEventListener("click", () => {
+            sendToHost({ type: "image", src: img.src });
+          });
+        });
+
+        if (opts.scrollToSlug) {
+          setTimeout(() => window.scrollToHeading(opts.scrollToSlug), 60);
+        }
+      }
+
+      window.scrollToHeading = function (slug) {
+        if (!slug) return;
+        const target = document.getElementById(slug) || document.getElementById(slugifyHeading(slug));
+        if (target) {
+          target.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      };
+
+      window.renderShiyiNote = function (payload) {
+        const opts = typeof payload === "string" ? JSON.parse(payload) : (payload || {});
+        const s = document.documentElement.style;
+        if (opts.bg) s.setProperty("--bg", opts.bg);
+        if (opts.fg) s.setProperty("--fg", opts.fg);
+        if (opts.fgMuted) s.setProperty("--fg-muted", opts.fgMuted);
+        if (opts.primary) s.setProperty("--primary", opts.primary);
+        if (opts.primarySoft) s.setProperty("--primary-soft", opts.primarySoft);
+        if (opts.surfaceSubtle) s.setProperty("--surface-subtle", opts.surfaceSubtle);
+        if (opts.border) s.setProperty("--border", opts.border);
+        if (opts.fontSize) s.setProperty("--font-size", opts.fontSize + "px");
+        if (opts.lineHeight) s.setProperty("--line-height", String(opts.lineHeight));
+
+        const isDark = Boolean(opts.isDark);
+        document.getElementById("hljs-light").disabled = isDark;
+        document.getElementById("hljs-dark").disabled = !isDark;
+        document.body.classList.toggle("dark-soft-img", isDark);
+
+        renderMarkdownWithObsidian(opts.contentMd || "", opts);
+      };
+
+      // Support Web iframe postMessage bridge
+      window.addEventListener("message", (event) => {
+        try {
+          const msg = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
+          if (!msg || typeof msg !== "object") return;
+          if (msg.action === "render") window.renderShiyiNote(msg.payload);
+          if (msg.action === "scroll") window.scrollToHeading(msg.slug);
+        } catch (_) {}
+      });
+
+      sendToHost({ type: "ready" });
+    })();
+  </script>
+</body>
+</html>

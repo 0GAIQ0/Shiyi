@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0" />
+  <link rel="stylesheet" href="katex.min.css" />
+  <style>
+    :root {
+      --bg: #ffffff;
+      --fg: #1f1f1f;
+      --fg-muted: #5f6368;
+      --primary: #1a73e8;
+      --primary-soft: rgba(26, 115, 232, 0.14);
+      --surface-subtle: #f5f7fa;
+      --border: #e0e3e7;
+      --font-size: 18px;
+      --line-height: 1.7;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      font-size: var(--font-size);
+      line-height: var(--line-height);
+      -webkit-font-smoothing: antialiased;
+      word-break: break-word;
+      overflow-x: hidden;
+    }
+
+    #card-shell {
+      min-height: 100vh;
+      padding: 10px 6px 28px;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-start;
+    }
+
+    .card-face {
+      width: 100%;
+    }
+
+    .face-label {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: var(--fg-muted);
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 2px 10px;
+      margin-bottom: 12px;
+    }
+
+    hr#answer, hr {
+      border: 0;
+      border-top: 1.5px dashed var(--border);
+      margin: 20px 0 18px;
+    }
+
+    .extra {
+      margin-top: 16px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      color: var(--fg-muted);
+      font-size: 0.9em;
+    }
+
+    .cloze-blank {
+      display: inline-block;
+      padding: 1px 10px;
+      margin: 0 2px;
+      border-radius: 8px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-weight: 700;
+      border: 1px solid var(--primary);
+    }
+
+    .cloze-revealed {
+      display: inline-block;
+      padding: 1px 8px;
+      margin: 0 2px;
+      border-radius: 8px;
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-weight: 700;
+    }
+
+    .math-block {
+      margin: 0.9em 0;
+      padding: 6px 4px;
+      overflow-x: auto;
+      overflow-y: hidden;
+      text-align: center;
+      -webkit-overflow-scrolling: touch;
+    }
+    .katex { font-size: 1.06em; }
+
+    img {
+      max-width: 100%;
+      height: auto;
+      border-radius: 12px;
+      margin: 0.6em auto;
+      display: block;
+    }
+    .dark-soft-img img {
+      filter: brightness(0.92) contrast(0.96);
+    }
+
+    audio.shiyi-audio {
+      display: block;
+      width: 100%;
+      max-width: 360px;
+      margin: 10px 0;
+    }
+
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      margin: 0.8em 0;
+      font-size: 0.92em;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 6px 10px;
+      text-align: left;
+    }
+    th {
+      background: var(--surface-subtle);
+    }
+
+    pre {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      overflow-x: auto;
+      font-size: 0.86em;
+    }
+    code:not(pre code) {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 1px 5px;
+      font-size: 0.88em;
+    }
+  </style>
+  <style id="custom-card-css"></style>
+</head>
+<body>
+  <main id="card-shell">
+    <div id="root" class="card-face"></div>
+  </main>
+
+  <script src="katex.min.js"></script>
+  <script src="mhchem.min.js"></script>
+  <script src="purify.min.js"></script>
+  <script>
+    (function () {
+      function sendToHost(payload) {
+        const msg = JSON.stringify(payload);
+        if (window.ShiyiCardBridge && typeof window.ShiyiCardBridge.postMessage === "function") {
+          window.ShiyiCardBridge.postMessage(msg);
+        } else if (window.parent && window.parent !== window) {
+          window.parent.postMessage(msg, "*");
+        }
+      }
+
+      function resolveMediaUrl(rawSrc, mediaUrls, serverBaseUrl) {
+        const clean = String(rawSrc || "").trim();
+        const direct = mediaUrls[clean] || mediaUrls[clean.split("/").pop()];
+        if (!direct) return null;
+        if (/^https?:\/\//i.test(direct) || direct.startsWith("data:")) return direct;
+        return (serverBaseUrl || "").replace(/\/+$/, "") + direct;
+      }
+
+      function renderMathAndText(raw, opts) {
+        const mediaUrls = opts.mediaUrls || {};
+        const serverBaseUrl = opts.serverBaseUrl || "";
+        let text = String(raw || "");
+
+        // 1. Replace Anki [sound:file.mp3] tokens
+        const audioStashes = [];
+        text = text.replace(/\[sound:([^\]]+)\]/gi, (_, fname) => {
+          const src = resolveMediaUrl(fname, mediaUrls, serverBaseUrl);
+          const idx = audioStashes.length;
+          if (src) {
+            audioStashes.push(`<audio class="shiyi-audio" controls src="${src}"></audio>`);
+          } else {
+            audioStashes.push(`<span class="cloze-blank">[音频: ${fname}]</span>`);
+          }
+          return `SHIYIAUDIO${idx}END`;
+        });
+
+        // 2. Render KaTeX formulas into stashed HTML before DOMPurify
+        const mathStashes = [];
+        function stashMath(expr, displayMode) {
+          let html = "";
+          try {
+            html = window.katex.renderToString(expr.trim(), {
+              displayMode,
+              throwOnError: false,
+              strict: false,
+              trust: false,
+            });
+          } catch (_) {
+            html = `<code>${expr}</code>`;
+          }
+          const wrapped = displayMode ? `<div class="math-block">${html}</div>` : html;
+          const idx = mathStashes.length;
+          mathStashes.push(wrapped);
+          return `SHIYIMATH${idx}END`;
+        }
+
+        // Convert plain text newlines to <br> if content has no block HTML tags
+        const hasHtmlTags = /<(?:div|p|br|table|ul|ol|li|hr|img|span|b|i|strong|em|sub|sup)\b/i.test(text);
+        text = text.replace(/\r\n/g, "\n");
+        text = text.replace(/\\\[([\s\S]+?)\\\]/g, (_, expr) => stashMath(expr, true));
+        text = text.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr) => stashMath(expr, true));
+        text = text.replace(/\\\(([\s\S]+?)\\\)/g, (_, expr) => stashMath(expr, false));
+        text = text.replace(/(?<!\\)\$(?!\$)([^\n$]+?)(?<!\\)\$(?!\$)/g, (_, expr) => stashMath(expr, false));
+
+        if (!hasHtmlTags) {
+          text = text.replace(/\n/g, "<br />");
+        }
+
+        const clean = window.DOMPurify.sanitize(text, {
+          ADD_TAGS: ["audio", "source"],
+          ADD_ATTR: ["class", "style", "controls", "src", "id"],
+        });
+
+        let restored = clean
+          .replace(/SHIYIMATH(\d+)END/g, (_, idx) => mathStashes[Number(idx)] || "")
+          .replace(/SHIYIAUDIO(\d+)END/g, (_, idx) => audioStashes[Number(idx)] || "");
+
+        return restored;
+      }
+
+      function expandCloze(text, targetOrd1Based, showAnswer) {
+        return String(text || "").replace(/\{\{c(\d+)::([\s\S]+?)(?:::(.*?))?\}\}/g, (_, numStr, ans, hint) => {
+          const ord = Number(numStr);
+          if (ord === targetOrd1Based) {
+            if (showAnswer) {
+              return `<span class="cloze-revealed">${ans}</span>`;
+            }
+            const label = hint && hint.trim() ? `[${hint.trim()}]` : "[...]";
+            return `<span class="cloze-blank">${label}</span>`;
+          }
+          return ans;
+        });
+      }
+
+      function expandTemplate(tmpl, fields, frontSideHtml, targetOrd1Based, showAnswer) {
+        let out = String(tmpl || "");
+        // Conditional blocks {{#Field}}...{{/Field}} and {{^Field}}...{{/Field}}
+        out = out.replace(/\{\{#([^}]+)\}\}([\s\S]*?)\{\{\/\1\}\}/g, (_, key, body) => {
+          const val = (fields[key.trim()] || "").trim();
+          return val ? body : "";
+        });
+        out = out.replace(/\{\{\^([^}]+)\}\}([\s\S]*?)\{\{\/\1\}\}/g, (_, key, body) => {
+          const val = (fields[key.trim()] || "").trim();
+          return val ? "" : body;
+        });
+        out = out.replace(/\{\{FrontSide\}\}/g, frontSideHtml || "");
+        out = out.replace(/\{\{cloze:([^}]+)\}\}/g, (_, key) => {
+          return expandCloze(fields[key.trim()] || "", targetOrd1Based, showAnswer);
+        });
+        out = out.replace(/\{\{([^}]+)\}\}/g, (_, key) => {
+          const k = key.trim();
+          return fields[k] !== undefined ? fields[k] : "";
+        });
+        return out;
+      }
+
+      window.renderShiyiCard = function (payload) {
+        const opts = typeof payload === "string" ? JSON.parse(payload) : (payload || {});
+        const s = document.documentElement.style;
+        if (opts.bg) s.setProperty("--bg", opts.bg);
+        if (opts.fg) s.setProperty("--fg", opts.fg);
+        if (opts.fgMuted) s.setProperty("--fg-muted", opts.fgMuted);
+        if (opts.primary) s.setProperty("--primary", opts.primary);
+        if (opts.primarySoft) s.setProperty("--primary-soft", opts.primarySoft);
+        if (opts.surfaceSubtle) s.setProperty("--surface-subtle", opts.surfaceSubtle);
+        if (opts.border) s.setProperty("--border", opts.border);
+        if (opts.fontSize) s.setProperty("--font-size", opts.fontSize + "px");
+        document.body.classList.toggle("dark-soft-img", Boolean(opts.isDark));
+
+        const customCssEl = document.getElementById("custom-card-css");
+        customCssEl.textContent = opts.css || "";
+
+        const fields = opts.fields || {};
+        const templates = Array.isArray(opts.templates) ? opts.templates : [];
+        const ord = Number(opts.templateOrd || 0);
+        const kind = opts.noteTypeKind || "basic";
+        const showAnswer = Boolean(opts.showAnswer);
+
+        let rawHtml = "";
+        if (kind === "cloze") {
+          const tmpl = templates[0] || {
+            qfmt: "{{cloze:Text}}",
+            afmt: "{{cloze:Text}}{{#Extra}}<hr id=answer><div class='extra'>{{Extra}}</div>{{/Extra}}",
+          };
+          const targetCloze = ord + 1;
+          const q = expandTemplate(tmpl.qfmt, fields, "", targetCloze, false);
+          if (!showAnswer) {
+            rawHtml = `<div class="face-label">填空题 · c${targetCloze}</div><div>${q}</div>`;
+          } else {
+            const a = expandTemplate(tmpl.afmt, fields, q, targetCloze, true);
+            rawHtml = `<div class="face-label">填空答案 · c${targetCloze}</div><div>${a}</div>`;
+          }
+        } else {
+          const tmpl = templates[ord] || templates[0] || {
+            qfmt: "{{Front}}",
+            afmt: "{{FrontSide}}<hr id=answer>{{Back}}{{#Extra}}<div class='extra'>{{Extra}}</div>{{/Extra}}",
+          };
+          const q = expandTemplate(tmpl.qfmt, fields, "", 1, false);
+          if (!showAnswer) {
+            rawHtml = `<div class="face-label">问题</div><div>${q}</div>`;
+          } else {
+            const a = expandTemplate(tmpl.afmt, fields, q, 1, true);
+            rawHtml = `<div class="face-label">问题与解析</div><div>${a}</div>`;
+          }
+        }
+
+        const root = document.getElementById("root");
+        root.innerHTML = renderMathAndText(rawHtml, opts);
+
+        // Rewrite relative <img> sources against scoped mediaUrls
+        const mediaUrls = opts.mediaUrls || {};
+        const serverBaseUrl = opts.serverBaseUrl || "";
+        root.querySelectorAll("img").forEach((img) => {
+          const src = img.getAttribute("src") || "";
+          if (!/^https?:\/\//i.test(src) && !src.startsWith("data:")) {
+            const resolved = resolveMediaUrl(src, mediaUrls, serverBaseUrl);
+            if (resolved) img.setAttribute("src", resolved);
+          }
+        });
+      };
+
+      document.getElementById("card-shell").addEventListener("click", (ev) => {
+        const tag = (ev.target && ev.target.tagName || "").toLowerCase();
+        if (tag === "audio" || tag === "a" || tag === "button") return;
+        const sel = window.getSelection ? String(window.getSelection()) : "";
+        if (sel.length > 0) return;
+        sendToHost({ type: "tap" });
+      });
+
+      window.addEventListener("message", (event) => {
+        try {
+          const msg = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
+          if (msg && msg.action === "render") {
+            window.renderShiyiCard(msg.payload);
+          }
+        } catch (_) {}
+      });
+
+      sendToHost({ type: "ready" });
+    })();
+  </script>
+</body>
+</html>

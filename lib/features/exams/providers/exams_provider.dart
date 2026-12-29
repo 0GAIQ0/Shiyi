@@ -1,0 +1,635 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../auth/providers/auth_provider.dart';
+import '../../cards/providers/cards_provider.dart';
+import '../data/exams_repository.dart';
+import '../models/exam_models.dart';
+
+final examsRepositoryProvider = Provider<ExamsRepository>((ref) {
+  return ExamsRepository(ref.watch(apiClientProvider));
+});
+
+// ============================ AI Providers State ============================
+
+@immutable
+class AiProvidersState {
+  const AiProvidersState({
+    this.providers = const [],
+    this.loading = false,
+    this.testingId,
+    this.errorMessage,
+    this.testResultMessage,
+  });
+
+  final List<AiProviderModel> providers;
+  final bool loading;
+  final String? testingId;
+  final String? errorMessage;
+  final String? testResultMessage;
+
+  AiProviderModel? get defaultProvider {
+    for (final p in providers) {
+      if (p.isDefault) return p;
+    }
+    return providers.firstOrNull;
+  }
+
+  AiProvidersState copyWith({
+    List<AiProviderModel>? providers,
+    bool? loading,
+    String? testingId,
+    bool clearTesting = false,
+    String? errorMessage,
+    bool clearError = false,
+    String? testResultMessage,
+    bool clearTestMsg = false,
+  }) {
+    return AiProvidersState(
+      providers: providers ?? this.providers,
+      loading: loading ?? this.loading,
+      testingId: clearTesting ? null : (testingId ?? this.testingId),
+      errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+      testResultMessage:
+          clearTestMsg ? null : (testResultMessage ?? this.testResultMessage),
+    );
+  }
+}
+
+final aiProvidersProvider =
+    NotifierProvider<AiProvidersNotifier, AiProvidersState>(
+  AiProvidersNotifier.new,
+);
+
+class AiProvidersNotifier extends Notifier<AiProvidersState> {
+  @override
+  AiProvidersState build() {
+    final (authStatus, isPreview) =
+        ref.watch(authProvider.select((a) => (a.status, a.isPreviewMode)));
+    if (isPreview) {
+      return const AiProvidersState(
+        providers: [
+          AiProviderModel(
+            id: 'preview-ai',
+            name: 'Gemini 2.5（预览示例）',
+            protocol: 'gemini',
+            baseUrl: 'https://generativelanguage.googleapis.com',
+            apiKeyHint: 'AIza...demo',
+            modelRouting: {
+              'crop': 'gemini-2.5-flash',
+              'grade': 'gemini-2.5-pro',
+              'flashcard': 'gemini-2.5-flash',
+            },
+            isDefault: true,
+            isShared: false,
+            isOwner: true,
+          ),
+        ],
+      );
+    }
+    if (authStatus == AuthStatus.authenticated) {
+      Future.microtask(load);
+    }
+    return const AiProvidersState();
+  }
+
+  ExamsRepository get _repo => ref.read(examsRepositoryProvider);
+
+  Future<void> load() async {
+    if (ref.read(authProvider).isPreviewMode) return;
+    state = state.copyWith(loading: true, clearError: true);
+    try {
+      final list = await _repo.listAiProviders();
+      state = state.copyWith(providers: list, loading: false);
+    } catch (e) {
+      state = state.copyWith(loading: false, errorMessage: e.toString());
+    }
+  }
+
+  Future<bool> addProvider({
+    required String name,
+    required String protocol,
+    required String baseUrl,
+    required String apiKey,
+    required Map<String, String> modelRouting,
+    bool isDefault = true,
+    bool isShared = false,
+  }) async {
+    state = state.copyWith(loading: true, clearError: true, clearTestMsg: true);
+    try {
+      await _repo.createAiProvider(
+        name: name,
+        protocol: protocol,
+        baseUrl: baseUrl,
+        apiKey: apiKey,
+        modelRouting: modelRouting,
+        isDefault: isDefault,
+        isShared: isShared,
+      );
+      await load();
+      return true;
+    } catch (e) {
+      state = state.copyWith(loading: false, errorMessage: e.toString());
+      return false;
+    }
+  }
+
+  Future<void> deleteProvider(String id) async {
+    state = state.copyWith(loading: true, clearError: true);
+    try {
+      await _repo.deleteAiProvider(id);
+      await load();
+    } catch (e) {
+      state = state.copyWith(loading: false, errorMessage: e.toString());
+    }
+  }
+
+  Future<void> testProvider(String id) async {
+    state = state.copyWith(
+      testingId: id,
+      clearError: true,
+      clearTestMsg: true,
+    );
+    try {
+      final res = await _repo.testAiProvider(id);
+      state = state.copyWith(
+        clearTesting: true,
+        testResultMessage: res.ok ? '✅ ${res.message}' : '❌ ${res.message}',
+      );
+    } catch (e) {
+      state = state.copyWith(
+        clearTesting: true,
+        testResultMessage: '❌ 测试失败：$e',
+      );
+    }
+  }
+}
+
+// ============================ Exams & Wrong Book State ============================
+
+@immutable
+class ExamsState {
+  const ExamsState({
+    this.papers = const [],
+    this.activePaper,
+    this.activeQuestion,
+    this.mistakes = const [],
+    this.loading = false,
+    this.grading = false,
+    this.followupLoading = false,
+    this.errorMessage,
+    this.statusBanner,
+  });
+
+  final List<ExamPaperSummaryModel> papers;
+  final ExamPaperDetailModel? activePaper;
+  final ExamQuestionModel? activeQuestion;
+  final List<ExamQuestionModel> mistakes;
+  final bool loading;
+  final bool grading;
+  final bool followupLoading;
+  final String? errorMessage;
+  final String? statusBanner;
+
+  ExamsState copyWith({
+    List<ExamPaperSummaryModel>? papers,
+    ExamPaperDetailModel? activePaper,
+    bool clearActivePaper = false,
+    ExamQuestionModel? activeQuestion,
+    bool clearActiveQuestion = false,
+    List<ExamQuestionModel>? mistakes,
+    bool? loading,
+    bool? grading,
+    bool? followupLoading,
+    String? errorMessage,
+    bool clearError = false,
+    String? statusBanner,
+    bool clearBanner = false,
+  }) {
+    return ExamsState(
+      papers: papers ?? this.papers,
+      activePaper:
+          clearActivePaper ? null : (activePaper ?? this.activePaper),
+      activeQuestion: clearActiveQuestion
+          ? null
+          : (activeQuestion ?? this.activeQuestion),
+      mistakes: mistakes ?? this.mistakes,
+      loading: loading ?? this.loading,
+      grading: grading ?? this.grading,
+      followupLoading: followupLoading ?? this.followupLoading,
+      errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+      statusBanner: clearBanner ? null : (statusBanner ?? this.statusBanner),
+    );
+  }
+}
+
+final examsProvider = NotifierProvider<ExamsNotifier, ExamsState>(
+  ExamsNotifier.new,
+);
+
+class ExamsNotifier extends Notifier<ExamsState> {
+  @override
+  ExamsState build() {
+    final (authStatus, isPreview) =
+        ref.watch(authProvider.select((a) => (a.status, a.isPreviewMode)));
+    if (isPreview) {
+      return _buildPreviewState();
+    }
+    if (authStatus == AuthStatus.authenticated) {
+      Future.microtask(loadInitial);
+    }
+    return const ExamsState();
+  }
+
+  ExamsRepository get _repo => ref.read(examsRepositoryProvider);
+  bool get _isPreview => ref.read(authProvider).isPreviewMode;
+
+  Future<void> loadInitial() async {
+    if (_isPreview) return;
+    state = state.copyWith(loading: true, clearError: true);
+    try {
+      final papers = await _repo.listPapers();
+      final mistakes = await _repo.listMistakes();
+      state = state.copyWith(
+        papers: papers,
+        mistakes: mistakes,
+        loading: false,
+      );
+      if (papers.isNotEmpty) {
+        final targetId = papers.any((p) => p.id == state.activePaper?.id)
+            ? state.activePaper!.id
+            : papers.first.id;
+        await openPaper(targetId);
+      } else {
+        state = state.copyWith(
+          clearActivePaper: true,
+          clearActiveQuestion: true,
+        );
+      }
+    } catch (e) {
+      state = state.copyWith(loading: false, errorMessage: e.toString());
+    }
+  }
+
+  Future<void> openPaper(String paperId) async {
+    if (_isPreview) return;
+    state = state.copyWith(loading: true, clearError: true);
+    try {
+      final detail = await _repo.getPaperDetail(paperId);
+      state = state.copyWith(activePaper: detail, loading: false);
+      if (detail.questions.isNotEmpty) {
+        final qId = detail.questions.any((q) => q.id == state.activeQuestion?.id)
+            ? state.activeQuestion!.id
+            : detail.questions.first.id;
+        await selectQuestion(qId);
+      } else {
+        state = state.copyWith(clearActiveQuestion: true);
+      }
+    } catch (e) {
+      state = state.copyWith(loading: false, errorMessage: e.toString());
+    }
+  }
+
+  Future<void> selectQuestion(String questionId) async {
+    if (_isPreview) {
+      final q = state.activePaper?.questions
+          .where((e) => e.id == questionId)
+          .firstOrNull;
+      if (q != null) state = state.copyWith(activeQuestion: q);
+      return;
+    }
+    try {
+      final detail = await _repo.getQuestionDetail(questionId);
+      state = state.copyWith(activeQuestion: detail);
+    } catch (e) {
+      state = state.copyWith(errorMessage: e.toString());
+    }
+  }
+
+  Future<ExamPaperDetailModel?> uploadPaper({
+    required String title,
+    required String subject,
+    required String answerKeyText,
+    required List<(String filename, Uint8List bytes)> files,
+  }) async {
+    state = state.copyWith(loading: true, clearError: true);
+    try {
+      final created = await _repo.uploadPaper(
+        title: title,
+        subject: subject,
+        answerKeyText: answerKeyText,
+        files: files,
+      );
+      final papers = await _repo.listPapers();
+      state = state.copyWith(
+        papers: papers,
+        activePaper: created,
+        clearActiveQuestion: true,
+        loading: false,
+        statusBanner: '已上传 ${created.pageCount} 页扫描件并完成去阴影增强，请确认切题框',
+      );
+      return created;
+    } catch (e) {
+      state = state.copyWith(loading: false, errorMessage: e.toString());
+      return null;
+    }
+  }
+
+  Future<void> seedDemoExam() async {
+    if (_isPreview) {
+      state = _buildPreviewState();
+      return;
+    }
+    state = state.copyWith(loading: true, clearError: true);
+    try {
+      final demo = await _repo.seedDemoExam();
+      await loadInitial();
+      await openPaper(demo.id);
+      state = state.copyWith(
+        statusBanner: '已导入演示试卷（含去阴影扫描图、切题结果与分步 AI 批改示例）',
+      );
+    } catch (e) {
+      state = state.copyWith(loading: false, errorMessage: e.toString());
+    }
+  }
+
+  Future<void> deletePaper(String paperId) async {
+    if (_isPreview) return;
+    state = state.copyWith(loading: true, clearError: true);
+    try {
+      await _repo.deletePaper(paperId);
+      state = state.copyWith(
+        clearActivePaper: true,
+        clearActiveQuestion: true,
+        statusBanner: '已删除试卷',
+      );
+      await loadInitial();
+    } catch (e) {
+      state = state.copyWith(loading: false, errorMessage: e.toString());
+    }
+  }
+
+  Future<void> savePaperAnswerKey(String paperId, String answerKeyText) async {
+    if (_isPreview) return;
+    try {
+      final updated =
+          await _repo.updatePaper(paperId, answerKeyText: answerKeyText);
+      state = state.copyWith(
+        activePaper: updated,
+        statusBanner: '已保存整卷参考答案',
+      );
+    } catch (e) {
+      state = state.copyWith(errorMessage: e.toString());
+    }
+  }
+
+  Future<void> saveQuestionReferenceAnswer(
+    String questionId,
+    String refAnswer,
+  ) async {
+    if (_isPreview) return;
+    try {
+      final updated =
+          await _repo.updateQuestion(questionId, referenceAnswer: refAnswer);
+      state = state.copyWith(
+        activeQuestion: updated,
+        statusBanner: '已更新本题参考答案',
+      );
+    } catch (e) {
+      state = state.copyWith(errorMessage: e.toString());
+    }
+  }
+
+  Future<void> updateQuestionMastery(
+    String questionId, {
+    bool? isWrongBook,
+    String? masteryStatus,
+  }) async {
+    if (_isPreview) return;
+    try {
+      final updated = await _repo.updateQuestion(
+        questionId,
+        isWrongBook: isWrongBook,
+        masteryStatus: masteryStatus,
+      );
+      final mistakes = await _repo.listMistakes();
+      state = state.copyWith(
+        activeQuestion: state.activeQuestion?.id == questionId
+            ? updated
+            : state.activeQuestion,
+        mistakes: mistakes,
+        statusBanner: '已更新错题状态',
+      );
+    } catch (e) {
+      state = state.copyWith(errorMessage: e.toString());
+    }
+  }
+
+  Future<bool> submitForGrading({
+    required String questionId,
+    String answerText = '',
+    String referenceAnswer = '',
+    String correctedTranscription = '',
+    double maxScore = 10.0,
+    List<(String filename, Uint8List bytes)> answerImages = const [],
+  }) async {
+    if (_isPreview) {
+      state = state.copyWith(statusBanner: '离线预览模式下无法调用外部 AI 接口，请登录后在设置中配置 BYOK Key');
+      return false;
+    }
+    state = state.copyWith(grading: true, clearError: true);
+    try {
+      await _repo.gradeQuestion(
+        questionId: questionId,
+        answerText: answerText,
+        referenceAnswer: referenceAnswer,
+        correctedTranscription: correctedTranscription,
+        maxScore: maxScore,
+        answerImages: answerImages,
+      );
+      final refreshedQ = await _repo.getQuestionDetail(questionId);
+      final mistakes = await _repo.listMistakes();
+      final papers = await _repo.listPapers();
+      state = state.copyWith(
+        activeQuestion: refreshedQ,
+        mistakes: mistakes,
+        papers: papers,
+        grading: false,
+        statusBanner: 'AI 分步批改完成！如发现转写有误可点击「纠偏重判」',
+      );
+      return true;
+    } catch (e) {
+      state = state.copyWith(grading: false, errorMessage: e.toString());
+      return false;
+    }
+  }
+
+  Future<void> sendFollowup(String attemptId, String message) async {
+    if (_isPreview || message.trim().isEmpty) return;
+    state = state.copyWith(followupLoading: true, clearError: true);
+    try {
+      await _repo.sendFollowup(attemptId: attemptId, message: message.trim());
+      if (state.activeQuestion != null) {
+        final refreshedQ =
+            await _repo.getQuestionDetail(state.activeQuestion!.id);
+        state = state.copyWith(
+          activeQuestion: refreshedQ,
+          followupLoading: false,
+        );
+      } else {
+        state = state.copyWith(followupLoading: false);
+      }
+    } catch (e) {
+      state = state.copyWith(followupLoading: false, errorMessage: e.toString());
+    }
+  }
+
+  Future<bool> convertToFlashcard({
+    required String questionId,
+    required String deckName,
+    required String kind,
+    required String front,
+    required String back,
+    required String extra,
+    required List<String> tags,
+    bool attachQuestionImage = true,
+  }) async {
+    if (_isPreview) {
+      state = state.copyWith(statusBanner: '预览模式：已模拟生成拾遗闪卡');
+      return true;
+    }
+    try {
+      final count = await _repo.convertQuestionToFlashcard(
+        questionId: questionId,
+        deckName: deckName,
+        kind: kind,
+        front: front,
+        back: back,
+        extra: extra,
+        tags: tags,
+        attachQuestionImage: attachQuestionImage,
+      );
+      // Refresh both Exams state AND Phase 2 Cards state so the new card appears immediately!
+      final refreshedQ = await _repo.getQuestionDetail(questionId);
+      final mistakes = await _repo.listMistakes();
+      await ref.read(cardsProvider.notifier).syncNow(silent: true);
+      state = state.copyWith(
+        activeQuestion: state.activeQuestion?.id == questionId
+            ? refreshedQ
+            : state.activeQuestion,
+        mistakes: mistakes,
+        statusBanner: '已生成 $count 张拾遗 FSRS 闪卡并加入「$deckName」',
+      );
+      return true;
+    } catch (e) {
+      state = state.copyWith(errorMessage: e.toString());
+      return false;
+    }
+  }
+
+  void clearBanner() => state = state.copyWith(clearBanner: true);
+
+  ExamsState _buildPreviewState() {
+    final demoAttempt = ExamAttemptModel(
+      id: 'preview-att-1',
+      questionId: 'preview-q-1',
+      answerText: r'分部积分 -> (1/2)e^2 - (1/4)e^2 = (1/4)e^2',
+      answerImageUrls: const [],
+      aiTranscribedAnswer:
+          r'设 u = x, dv = e^{2x}dx，得 (1/2)x e^{2x}|_0^1 - (1/2)\int_0^1 e^{2x}dx = (1/4)e^2',
+      verdict: 'partial',
+      score: 6.0,
+      maxScore: 10.0,
+      summary: '分部积分思路正确，但在最后代入下限 x=0 时漏掉了 e^0 = 1。',
+      stepsAnalysis: const [
+        StepAnalysisModel(
+          step: '步骤 1：选取分部积分 u 与 dv',
+          status: 'correct',
+          studentWork: 'u = x, dv = e^{2x}dx => v = (1/2)e^{2x}',
+          comment: '凑微分准确无误。',
+        ),
+        StepAnalysisModel(
+          step: '步骤 2：代入上下限求值',
+          status: 'error',
+          studentWork: '-(1/4)e^{2x}|_0^1 = -(1/4)e^2',
+          comment: '遗漏了下限 x=0 处的非零项 e^0 = 1，正确应为 -(1/4)(e^2 - 1)。',
+        ),
+      ],
+      standardSolutionMd:
+          r'I = (1/2)e^2 - (1/4)(e^2 - 1) = (e^2 + 1) / 4',
+      mistakeTags: const ['符号错误', '边界代入失误'],
+      suggestedFlashcard: const FlashcardDraftModel(
+        kind: 'basic',
+        front: r'分部积分计算定积分 \(\int_0^1 x e^{2x}\,dx\) 时最易漏掉的边界陷阱是什么？',
+        back: r'下限 \(x=0\) 时 \(e^0 = 1 \neq 0\)，正确结果为 \(\frac{e^2+1}{4}\)。',
+        extra: '指数与余弦函数在 0 点均为 1。',
+        tags: ['高等数学', '定积分', '错题提炼'],
+      ),
+      aiModelUsed: 'preview-demo',
+      createdAt: DateTime(2026, 12, 29),
+    );
+
+    final q1 = ExamQuestionModel(
+      id: 'preview-q-1',
+      paperId: 'preview-paper-1',
+      paperTitle: '高等数学期末模拟卷（离线预览）',
+      subject: '高等数学',
+      questionNo: '1',
+      sortOrder: 1,
+      questionType: 'calculation',
+      ocrMarkdown: r'计算定积分：I = ∫₀¹ x·e^(2x) dx',
+      referenceAnswer: r'(e^2 + 1) / 4',
+      isWrongBook: true,
+      mistakeTags: const ['符号错误', '边界代入失误'],
+      masteryStatus: 'wrong',
+      attemptCount: 1,
+      latestVerdict: 'partial',
+      latestScore: 6.0,
+      latestMaxScore: 10.0,
+      attempts: [demoAttempt],
+    );
+
+    final q2 = const ExamQuestionModel(
+      id: 'preview-q-2',
+      paperId: 'preview-paper-1',
+      paperTitle: '高等数学期末模拟卷（离线预览）',
+      subject: '高等数学',
+      questionNo: '2',
+      sortOrder: 2,
+      questionType: 'calculation',
+      ocrMarkdown: '2 mol 单原子理想气体在 T = 300 K 下由 2.0 L 等温膨胀至 6.0 L，求功 A 与吸热 Q。',
+      referenceAnswer: 'A = Q = νRT ln(V2/V1) ≈ 5480 J, ΔE = 0',
+      masteryStatus: 'unattempted',
+    );
+
+    final paperSummary = const ExamPaperSummaryModel(
+      id: 'preview-paper-1',
+      title: '高等数学期末模拟卷（离线预览）',
+      subject: '高等数学',
+      status: 'ready',
+      pageCount: 1,
+      questionCount: 2,
+      wrongCount: 1,
+      hasAnswerKey: true,
+    );
+
+    final paperDetail = ExamPaperDetailModel(
+      id: 'preview-paper-1',
+      title: '高等数学期末模拟卷（离线预览）',
+      subject: '高等数学',
+      status: 'ready',
+      answerKeyText: '第1题：(e^2+1)/4；第2题：5480 J',
+      pageCount: 1,
+      questionCount: 2,
+      pages: const [],
+      questions: [q1, q2],
+    );
+
+    return ExamsState(
+      papers: [paperSummary],
+      activePaper: paperDetail,
+      activeQuestion: q1,
+      mistakes: [q1],
+    );
+  }
+}

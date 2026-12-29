@@ -243,21 +243,138 @@
         return restored;
       }
 
-      function expandCloze(text, targetOrd1Based, showAnswer) {
-        return String(text || "").replace(/\{\{c(\d+)::([\s\S]+?)(?:::(.*?))?\}\}/g, (_, numStr, ans, hint) => {
-          const ord = Number(numStr);
+      function escapeLatexText(str) {
+        return String(str || "")
+          .replace(/\\/g, "\\textbackslash ")
+          .replace(/([#$%&_{}])/g, "\\$1");
+      }
+
+      // Balanced parser for {{cN::answer}} and {{cN::answer::hint}}
+      // Handles arbitrary nested LaTeX braces like {{c1::\frac{1}{2}}} cleanly.
+      function replaceClozes(input, replacer) {
+        const s = String(input || "");
+        let out = "";
+        let i = 0;
+        while (i < s.length) {
+          const openIdx = s.indexOf("{{c", i);
+          if (openIdx === -1) {
+            out += s.slice(i);
+            break;
+          }
+          out += s.slice(i, openIdx);
+          const m = s.slice(openIdx).match(/^\{\{c(\d+)::/);
+          if (!m) {
+            out += "{{c";
+            i = openIdx + 3;
+            continue;
+          }
+          const ord = Number(m[1]);
+          let pos = openIdx + m[0].length;
+          let depth = 0;
+          let endIdx = -1;
+          while (pos < s.length - 1) {
+            const ch = s[pos];
+            if (ch === "\\" && pos + 1 < s.length) {
+              pos += 2;
+              continue;
+            }
+            if (ch === "{") {
+              depth++;
+            } else if (ch === "}") {
+              if (depth === 0 && s[pos + 1] === "}") {
+                endIdx = pos;
+                break;
+              }
+              if (depth > 0) depth--;
+            }
+            pos++;
+          }
+          if (endIdx === -1) {
+            out += s.slice(openIdx);
+            break;
+          }
+          const body = s.slice(openIdx + m[0].length, endIdx);
+          // Split top-level "::" separating answer and optional hint
+          let splitPos = -1;
+          let bDepth = 0;
+          for (let k = 0; k < body.length - 1; k++) {
+            if (body[k] === "\\" && k + 1 < body.length) {
+              k++;
+              continue;
+            }
+            if (body[k] === "{") bDepth++;
+            else if (body[k] === "}" && bDepth > 0) bDepth--;
+            else if (bDepth === 0 && body[k] === ":" && body[k + 1] === ":") {
+              splitPos = k;
+              break;
+            }
+          }
+          const ans = splitPos === -1 ? body : body.slice(0, splitPos);
+          const hint = splitPos === -1 ? "" : body.slice(splitPos + 2);
+          out += replacer(ord, ans, hint);
+          i = endIdx + 2;
+        }
+        return out;
+      }
+
+      function expandClozeInMath(expr, targetOrd1Based, showAnswer, primaryHex) {
+        const color = /^#[0-9a-fA-F]{3,8}$/.test(primaryHex || "") ? primaryHex : "#1a73e8";
+        return replaceClozes(expr, (ord, ans, hint) => {
+          if (ord !== targetOrd1Based) {
+            return ans;
+          }
+          if (showAnswer) {
+            return `\\textcolor{${color}}{${ans}}`;
+          }
+          const label = hint && hint.trim() ? `[${hint.trim()}]` : "[...]";
+          return `\\textcolor{${color}}{\\boxed{\\text{${escapeLatexText(label)}}}}`;
+        });
+      }
+
+      function expandCloze(text, targetOrd1Based, showAnswer, primaryHex) {
+        const raw = String(text || "");
+        // Step 1: Protect math blocks and expand any {{cN::...}} INSIDE math using KaTeX-safe macros
+        // (never inject raw <span> HTML tags into LaTeX math!)
+        const mathProtected = [];
+        function protectMath(openDelim, expr, closeDelim) {
+          const expandedExpr = expr.includes("{{c")
+            ? expandClozeInMath(expr, targetOrd1Based, showAnswer, primaryHex)
+            : expr;
+          const idx = mathProtected.length;
+          mathProtected.push(openDelim + expandedExpr + closeDelim);
+          return `SHIYICLOZEMATH${idx}END`;
+        }
+
+        let work = raw
+          .replace(/\\\[([\s\S]+?)\\\]/g, (_, e) => protectMath("\\[", e, "\\]"))
+          .replace(/\$\$([\s\S]+?)\$\$/g, (_, e) => protectMath("$$", e, "$$"))
+          .replace(/\\\(([\s\S]+?)\\\)/g, (_, e) => protectMath("\\(", e, "\\)"))
+          .replace(/(?<!\\)\$(?!\$)([^\n$]+?)(?<!\\)\$(?!\$)/g, (_, e) => protectMath("$", e, "$"));
+
+        // Step 2: Expand remaining prose clozes (including clozes that wrap math inside them)
+        work = replaceClozes(work, (ord, ans, hint) => {
+          const restoredAns = ans.replace(
+            /SHIYICLOZEMATH(\d+)END/g,
+            (_, idx) => mathProtected[Number(idx)] || ""
+          );
           if (ord === targetOrd1Based) {
             if (showAnswer) {
-              return `<span class="cloze-revealed">${ans}</span>`;
+              return `<span class="cloze-revealed">${restoredAns}</span>`;
             }
             const label = hint && hint.trim() ? `[${hint.trim()}]` : "[...]";
             return `<span class="cloze-blank">${label}</span>`;
           }
-          return ans;
+          return restoredAns;
         });
+
+        // Step 3: Restore protected math blocks for KaTeX rendering
+        return work.replace(
+          /SHIYICLOZEMATH(\d+)END/g,
+          (_, idx) => mathProtected[Number(idx)] || ""
+        );
       }
 
-      function expandTemplate(tmpl, fields, frontSideHtml, targetOrd1Based, showAnswer) {
+      function expandTemplate(tmpl, fields, frontSideHtml, targetOrd1Based, showAnswer, primaryHex) {
         let out = String(tmpl || "");
         // Conditional blocks {{#Field}}...{{/Field}} and {{^Field}}...{{/Field}}
         out = out.replace(/\{\{#([^}]+)\}\}([\s\S]*?)\{\{\/\1\}\}/g, (_, key, body) => {
@@ -270,7 +387,7 @@
         });
         out = out.replace(/\{\{FrontSide\}\}/g, frontSideHtml || "");
         out = out.replace(/\{\{cloze:([^}]+)\}\}/g, (_, key) => {
-          return expandCloze(fields[key.trim()] || "", targetOrd1Based, showAnswer);
+          return expandCloze(fields[key.trim()] || "", targetOrd1Based, showAnswer, primaryHex);
         });
         out = out.replace(/\{\{([^}]+)\}\}/g, (_, key) => {
           const k = key.trim();
@@ -302,17 +419,18 @@
         const showAnswer = Boolean(opts.showAnswer);
 
         let rawHtml = "";
+        const primaryHex = opts.primary || "#1a73e8";
         if (kind === "cloze") {
           const tmpl = templates[0] || {
             qfmt: "{{cloze:Text}}",
             afmt: "{{cloze:Text}}{{#Extra}}<hr id=answer><div class='extra'>{{Extra}}</div>{{/Extra}}",
           };
           const targetCloze = ord + 1;
-          const q = expandTemplate(tmpl.qfmt, fields, "", targetCloze, false);
+          const q = expandTemplate(tmpl.qfmt, fields, "", targetCloze, false, primaryHex);
           if (!showAnswer) {
             rawHtml = `<div class="face-label">填空题 · c${targetCloze}</div><div>${q}</div>`;
           } else {
-            const a = expandTemplate(tmpl.afmt, fields, q, targetCloze, true);
+            const a = expandTemplate(tmpl.afmt, fields, q, targetCloze, true, primaryHex);
             rawHtml = `<div class="face-label">填空答案 · c${targetCloze}</div><div>${a}</div>`;
           }
         } else {
@@ -320,11 +438,11 @@
             qfmt: "{{Front}}",
             afmt: "{{FrontSide}}<hr id=answer>{{Back}}{{#Extra}}<div class='extra'>{{Extra}}</div>{{/Extra}}",
           };
-          const q = expandTemplate(tmpl.qfmt, fields, "", 1, false);
+          const q = expandTemplate(tmpl.qfmt, fields, "", 1, false, primaryHex);
           if (!showAnswer) {
             rawHtml = `<div class="face-label">问题</div><div>${q}</div>`;
           } else {
-            const a = expandTemplate(tmpl.afmt, fields, q, 1, true);
+            const a = expandTemplate(tmpl.afmt, fields, q, 1, true, primaryHex);
             rawHtml = `<div class="face-label">问题与解析</div><div>${a}</div>`;
           }
         }

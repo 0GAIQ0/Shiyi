@@ -577,29 +577,64 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
         ],
         Row(
           children: [
-            OutlinedButton.icon(
-              onPressed: _queue.length <= 1 ? null : _practicePrev,
-              icon: const Icon(Icons.chevron_left_rounded, size: 18),
-              label: const Text('上一张'),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: FilledButton.tonalIcon(
-                onPressed: _toggleFlip,
-                icon: Icon(
-                  _showAnswer
-                      ? Icons.flip_to_front_rounded
-                      : Icons.visibility_outlined,
-                  size: 18,
+            SizedBox(
+              height: 48,
+              child: OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
                 ),
-                label: Text(_showAnswer ? '翻回正面' : '显示答案'),
+                onPressed: _queue.length <= 1 ? null : _practicePrev,
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.chevron_left_rounded, size: 20),
+                    SizedBox(width: 2),
+                    Text('上一张', softWrap: false),
+                  ],
+                ),
               ),
             ),
             const SizedBox(width: 8),
-            FilledButton.icon(
-              onPressed: _queue.length <= 1 ? null : _practiceNext,
-              icon: const Icon(Icons.chevron_right_rounded, size: 18),
-              label: const Text('下一张'),
+            Expanded(
+              child: SizedBox(
+                height: 48,
+                child: FilledButton.tonalIcon(
+                  style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  onPressed: _toggleFlip,
+                  icon: Icon(
+                    _showAnswer
+                        ? Icons.flip_to_front_rounded
+                        : Icons.visibility_outlined,
+                    size: 18,
+                  ),
+                  label: Text(
+                    _showAnswer ? '翻回正面' : '显示答案',
+                    maxLines: 1,
+                    softWrap: false,
+                    overflow: TextOverflow.fade,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            SizedBox(
+              height: 48,
+              child: FilledButton(
+                style: FilledButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                ),
+                onPressed: _queue.length <= 1 ? null : _practiceNext,
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('下一张', softWrap: false),
+                    SizedBox(width: 2),
+                    Icon(Icons.chevron_right_rounded, size: 20),
+                  ],
+                ),
+              ),
             ),
           ],
         ),

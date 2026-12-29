@@ -1,6 +1,5 @@
-import 'dart:typed_data';
-
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -70,25 +69,50 @@ class _ImportCardsSheetState extends ConsumerState<_ImportCardsSheet>
     super.dispose();
   }
 
+  bool get _useAnyFileTypeOnAndroid =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
   Future<void> _pickCsvFiles() async {
     setState(() => _error = null);
     try {
+      // Android SAF cannot map custom extensions like .csv/.apkg reliably on all OEMs;
+      // use FileType.any on Android and validate file suffix locally.
       final picked = await FilePicker.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: const ['csv', 'zip', 'txt'],
+        type: _useAnyFileTypeOnAndroid ? FileType.any : FileType.custom,
+        allowedExtensions:
+            _useAnyFileTypeOnAndroid ? null : const ['csv', 'zip', 'txt'],
       );
       if (picked.isEmpty) return;
       final loaded = <(String, Uint8List)>[];
+      final rejected = <String>[];
       for (final f in picked) {
+        final lower = f.name.toLowerCase();
+        if (!lower.endsWith('.csv') &&
+            !lower.endsWith('.zip') &&
+            !lower.endsWith('.txt')) {
+          rejected.add(f.name);
+          continue;
+        }
         final bytes = await f.readAsBytes();
         if (bytes.isNotEmpty) {
           loaded.add((f.name, bytes));
         }
       }
-      if (loaded.isEmpty) return;
+      if (loaded.isEmpty) {
+        if (rejected.isNotEmpty) {
+          setState(
+            () => _error =
+                '不支持的文件格式（${rejected.join('、')}），请选择 .csv / .zip / .txt 文件',
+          );
+        }
+        return;
+      }
       setState(() {
         _csvFiles = loaded;
         _preview = null;
+        if (rejected.isNotEmpty) {
+          _error = '已忽略非 CSV/ZIP 文件：${rejected.join('、')}';
+        }
       });
     } catch (e) {
       setState(() => _error = '选择文件失败：$e');
@@ -178,14 +202,29 @@ class _ImportCardsSheetState extends ConsumerState<_ImportCardsSheet>
   Future<void> _pickApkgFile() async {
     setState(() => _error = null);
     try {
+      // Android has no built-in MIME type for .apkg/.colpkg; FileType.custom hides
+      // .apkg files in Android file managers. Always use FileType.any on Android.
       final picked = await FilePicker.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: const ['apkg', 'zip'],
+        type: _useAnyFileTypeOnAndroid ? FileType.any : FileType.custom,
+        allowedExtensions:
+            _useAnyFileTypeOnAndroid ? null : const ['apkg', 'colpkg', 'zip'],
       );
       if (picked.isEmpty) return;
       final f = picked.first;
+      final lower = f.name.toLowerCase();
+      if (!lower.endsWith('.apkg') &&
+          !lower.endsWith('.colpkg') &&
+          !lower.endsWith('.zip')) {
+        setState(
+          () => _error = '所选文件「${f.name}」不是 Anki 牌组包，请选择 .apkg 或 .colpkg 文件',
+        );
+        return;
+      }
       final bytes = await f.readAsBytes();
-      if (bytes.isEmpty) return;
+      if (bytes.isEmpty) {
+        setState(() => _error = '所选 .apkg 文件为空');
+        return;
+      }
       setState(() => _apkgFile = (f.name, bytes));
     } catch (e) {
       setState(() => _error = '选择 .apkg 失败：$e');

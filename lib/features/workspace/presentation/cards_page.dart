@@ -76,8 +76,65 @@ class _CardsPageState extends ConsumerState<CardsPage> {
 
   /// On phones, tapping a deck opens a clean root-level bottom sheet with BOTH
   /// FSRS due review, free cram review (bypassing protection!), and browsable cards.
-  Future<void> _showPhoneDeckSheet(DeckSummaryModel deck) async {
-    final cards = ref.read(cardsProvider).cardsForDeck(deck.id, query: '');
+  Future<bool> _confirmAndDeleteDeck(DeckSummaryModel deck) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('确认删除牌组？'),
+        content: Text('将删除「${deck.name}」及其下子牌组与全部闪卡，删除后不可恢复。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('删除牌组'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return false;
+    return ref.read(cardsProvider.notifier).deleteDeck(deck.id);
+  }
+
+  Future<bool> _confirmAndDeleteCard(StudyCardModel card) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('确认删除此闪卡？'),
+        content: Text(
+          card.primaryPreviewText.isNotEmpty
+              ? '「${card.primaryPreviewText}」删除后不可恢复。'
+              : '删除后该闪卡及其复习队列记录将被移除。',
+          maxLines: 3,
+          overflow: TextOverflow.ellipsis,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return false;
+    return ref.read(cardsProvider.notifier).deleteCard(card.cardId);
+  }
+
+  Future<void> _showPhoneDeckSheet(DeckSummaryModel initialDeck) async {
     await showModalBottomSheet<void>(
       context: context,
       useRootNavigator: true,
@@ -85,126 +142,153 @@ class _CardsPageState extends ConsumerState<CardsPage> {
       useSafeArea: true,
       showDragHandle: true,
       builder: (ctx) {
-        final scheme = Theme.of(ctx).colorScheme;
-        return ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.of(ctx).size.height * 0.78,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 0, 12, 8),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            deck.name,
-                            style: const TextStyle(
-                              fontSize: 16.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          Text(
-                            '到期 ${deck.dueCount} 张 · 共 ${deck.totalCount} 张',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'FSRS 参数设置',
-                      onPressed: () {
-                        Navigator.of(ctx).pop();
-                        _showDeckConfigDialog(deck);
-                      },
-                      icon: const Icon(Icons.tune_rounded),
-                    ),
-                  ],
-                ),
+        return Consumer(
+          builder: (ctx, ref, _) {
+            final scheme = Theme.of(ctx).colorScheme;
+            final st = ref.watch(cardsProvider);
+            final deck = st.decks
+                    .where((d) => d.id == initialDeck.id)
+                    .firstOrNull ??
+                initialDeck;
+            final cards = st.cardsForDeck(deck.id, query: '');
+            return ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.of(ctx).size.height * 0.80,
               ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: FilledButton.icon(
-                        onPressed: deck.dueCount == 0
-                            ? null
-                            : () {
-                                Navigator.of(ctx).pop();
-                                _openReview(
-                                  deckId: deck.id,
-                                  deckName: deck.name,
-                                );
-                              },
-                        icon: const Icon(Icons.play_arrow_rounded, size: 18),
-                        label: Text('FSRS 复习 (${deck.dueCount})'),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: FilledButton.tonalIcon(
-                        onPressed: cards.isEmpty
-                            ? null
-                            : () {
-                                Navigator.of(ctx).pop();
-                                _openReview(
-                                  deckId: deck.id,
-                                  deckName: deck.name,
-                                  practice: true,
-                                );
-                              },
-                        icon: const Icon(Icons.replay_rounded, size: 18),
-                        label: Text('自由重温 (${cards.length})'),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-              const Divider(height: 1),
-              Flexible(
-                child: cards.isEmpty
-                    ? Padding(
-                        padding: const EdgeInsets.all(24),
-                        child: Center(
-                          child: Text(
-                            '此牌组暂无卡片',
-                            style: TextStyle(color: scheme.onSurfaceVariant),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 8, 8),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                deck.name,
+                                style: const TextStyle(
+                                  fontSize: 16.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              Text(
+                                '到期 ${deck.dueCount} 张 · 共 ${cards.length} 张',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
                           ),
                         ),
-                      )
-                    : ListView.separated(
-                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-                        itemCount: cards.length,
-                        separatorBuilder: (_, _) => const Divider(height: 1),
-                        itemBuilder: (_, idx) {
-                          final c = cards[idx];
-                          return InkWell(
-                            onTap: () {
+                        IconButton(
+                          tooltip: 'FSRS 参数设置',
+                          onPressed: () {
+                            Navigator.of(ctx).pop();
+                            _showDeckConfigDialog(deck);
+                          },
+                          icon: const Icon(Icons.tune_rounded),
+                        ),
+                        IconButton(
+                          tooltip: '删除牌组',
+                          onPressed: () async {
+                            final deleted = await _confirmAndDeleteDeck(deck);
+                            if (deleted && ctx.mounted) {
                               Navigator.of(ctx).pop();
-                              _openReview(
-                                deckId: deck.id,
-                                deckName: deck.name,
-                                practice: true,
-                                startCardId: c.cardId,
+                            }
+                          },
+                          icon: Icon(
+                            Icons.delete_outline_rounded,
+                            color: scheme.error,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.icon(
+                            onPressed: deck.dueCount == 0
+                                ? null
+                                : () {
+                                    Navigator.of(ctx).pop();
+                                    _openReview(
+                                      deckId: deck.id,
+                                      deckName: deck.name,
+                                    );
+                                  },
+                            icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                            label: Text('FSRS 复习 (${deck.dueCount})'),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: FilledButton.tonalIcon(
+                            onPressed: cards.isEmpty
+                                ? null
+                                : () {
+                                    Navigator.of(ctx).pop();
+                                    _openReview(
+                                      deckId: deck.id,
+                                      deckName: deck.name,
+                                      practice: true,
+                                    );
+                                  },
+                            icon: const Icon(Icons.replay_rounded, size: 18),
+                            label: Text('自由重温 (${cards.length})'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  const Divider(height: 1),
+                  Flexible(
+                    child: cards.isEmpty
+                        ? Padding(
+                            padding: const EdgeInsets.all(24),
+                            child: Center(
+                              child: Text(
+                                '此牌组暂无卡片',
+                                style: TextStyle(color: scheme.onSurfaceVariant),
+                              ),
+                            ),
+                          )
+                        : ListView.separated(
+                            padding: const EdgeInsets.fromLTRB(20, 8, 12, 24),
+                            itemCount: cards.length,
+                            separatorBuilder: (_, _) =>
+                                const Divider(height: 1),
+                            itemBuilder: (_, idx) {
+                              final c = cards[idx];
+                              return InkWell(
+                                onTap: () {
+                                  Navigator.of(ctx).pop();
+                                  _openReview(
+                                    deckId: deck.id,
+                                    deckName: deck.name,
+                                    practice: true,
+                                    startCardId: c.cardId,
+                                  );
+                                },
+                                child: _CardPreviewListTile(
+                                  card: c,
+                                  onDelete: () => _confirmAndDeleteCard(c),
+                                ),
                               );
                             },
-                            child: _CardPreviewListTile(card: c),
-                          );
-                        },
-                      ),
+                          ),
+                  ),
+                ],
               ),
-            ],
-          ),
+            );
+          },
         );
       },
     );
@@ -710,33 +794,11 @@ class _CardsPageState extends ConsumerState<CardsPage> {
                           ),
                           IconButton(
                             tooltip: '删除牌组',
-                            onPressed: () async {
-                              final confirmed = await showDialog<bool>(
-                                context: context,
-                                builder: (ctx) => AlertDialog(
-                                  title: const Text('确认删除牌组？'),
-                                  content: Text(
-                                    '将删除「${selectedDeck.name}」及其下子牌组与闪卡。',
-                                  ),
-                                  actions: [
-                                    TextButton(
-                                      onPressed: () =>
-                                          Navigator.of(ctx).pop(false),
-                                      child: const Text('取消'),
-                                    ),
-                                    FilledButton(
-                                      onPressed: () =>
-                                          Navigator.of(ctx).pop(true),
-                                      child: const Text('删除'),
-                                    ),
-                                  ],
-                                ),
-                              );
-                              if (confirmed == true) {
-                                await notifier.deleteDeck(selectedDeck.id);
-                              }
-                            },
-                            icon: const Icon(Icons.delete_outline_rounded),
+                            onPressed: () => _confirmAndDeleteDeck(selectedDeck),
+                            icon: Icon(
+                              Icons.delete_outline_rounded,
+                              color: scheme.error,
+                            ),
                           ),
                           const SizedBox(width: 6),
                           FilledButton.tonalIcon(
@@ -803,7 +865,10 @@ class _CardsPageState extends ConsumerState<CardsPage> {
                               practice: true,
                               startCardId: c.cardId,
                             ),
-                            child: _CardPreviewListTile(card: c),
+                            child: _CardPreviewListTile(
+                              card: c,
+                              onDelete: () => _confirmAndDeleteCard(c),
+                            ),
                           ),
                           const Divider(height: 1),
                         ],
@@ -948,8 +1013,9 @@ class _DeckTreeTile extends StatelessWidget {
 }
 
 class _CardPreviewListTile extends StatelessWidget {
-  const _CardPreviewListTile({required this.card});
+  const _CardPreviewListTile({required this.card, this.onDelete});
   final StudyCardModel card;
+  final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -963,7 +1029,7 @@ class _CardPreviewListTile extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 10),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Expanded(
             child: Column(
@@ -993,7 +1059,7 @@ class _CardPreviewListTile extends StatelessWidget {
               ],
             ),
           ),
-          const SizedBox(width: 10),
+          const SizedBox(width: 8),
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
@@ -1021,6 +1087,19 @@ class _CardPreviewListTile extends StatelessWidget {
                 ),
             ],
           ),
+          if (onDelete != null) ...[
+            const SizedBox(width: 2),
+            IconButton(
+              tooltip: '删除闪卡',
+              visualDensity: VisualDensity.compact,
+              onPressed: onDelete,
+              icon: Icon(
+                Icons.delete_outline_rounded,
+                size: 19,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
         ],
       ),
     );

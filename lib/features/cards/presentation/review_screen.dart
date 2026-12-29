@@ -259,6 +259,60 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     }
   }
 
+  Future<void> _confirmAndDeleteCurrentCard() async {
+    final card = _currentCard;
+    if (card == null) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('确认删除此闪卡？'),
+        content: Text(
+          card.primaryPreviewText.isNotEmpty
+              ? '「${card.primaryPreviewText}」删除后不可恢复。'
+              : '删除后该闪卡将被永久移除。',
+          maxLines: 3,
+          overflow: TextOverflow.ellipsis,
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final ok = await ref.read(cardsProvider.notifier).deleteCard(card.cardId);
+    if (!ok || !mounted) return;
+    final nextQueue = List<StudyCardModel>.from(_queue);
+    if (_isPracticeMode) {
+      if (_practiceIndex < nextQueue.length) {
+        nextQueue.removeAt(_practiceIndex);
+      }
+      if (_practiceIndex >= nextQueue.length && nextQueue.isNotEmpty) {
+        _practiceIndex = 0;
+      }
+    } else if (nextQueue.isNotEmpty) {
+      nextQueue.removeAt(0);
+    }
+    setState(() {
+      _queue = nextQueue;
+      _showAnswer = false;
+      _cardShownAt = DateTime.now();
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('已删除该闪卡')),
+    );
+  }
+
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     final key = event.logicalKey;
@@ -388,6 +442,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
                   }
                   if (v == 'bury') _suspendOrBury(bury: true);
                   if (v == 'suspend') _suspendOrBury(suspend: true);
+                  if (v == 'delete') _confirmAndDeleteCurrentCard();
                 },
                 itemBuilder: (_) => [
                   PopupMenuItem(
@@ -399,6 +454,24 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
                   const PopupMenuItem(value: 'bury', child: Text('搁置至明日 (Bury)')),
                   const PopupMenuItem(
                       value: 'suspend', child: Text('暂停此卡 (Suspend)')),
+                  const PopupMenuDivider(),
+                  PopupMenuItem(
+                    value: 'delete',
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.delete_outline_rounded,
+                          size: 18,
+                          color: scheme.error,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '删除此卡片',
+                          style: TextStyle(color: scheme.error),
+                        ),
+                      ],
+                    ),
+                  ),
                 ],
               ),
           ],

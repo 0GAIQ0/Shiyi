@@ -1,6 +1,5 @@
-import 'dart:typed_data';
-
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -48,17 +47,23 @@ class _AddNoteSourceDialogState extends ConsumerState<AddNoteSourceDialog> {
   }
 
   Future<void> _pickFiles() async {
+    final useAnyOnAndroid =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
     final files = await FilePicker.pickFiles(
-      type: FileType.custom,
-      allowedExtensions: const ['zip', 'md', 'markdown', 'png', 'jpg', 'jpeg', 'webp'],
+      type: useAnyOnAndroid ? FileType.any : FileType.custom,
+      allowedExtensions: useAnyOnAndroid
+          ? null
+          : const ['zip', 'md', 'markdown', 'pdf', 'png', 'jpg', 'jpeg', 'webp'],
     );
     if (files.isEmpty) return;
     final list = <(String, Uint8List)>[];
     for (final f in files) {
       final bytes = await f.readAsBytes();
-      list.add((f.name, bytes));
+      if (bytes.isNotEmpty) {
+        list.add((f.name, bytes));
+      }
     }
-    if (!mounted) return;
+    if (!mounted || list.isEmpty) return;
     setState(() {
       _pickedFiles = list;
       _error = null;

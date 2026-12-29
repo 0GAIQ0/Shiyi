@@ -512,19 +512,107 @@ class CardsNotifier extends Notifier<CardsState> {
     }
   }
 
-  Future<void> deleteDeck(String deckId) async {
-    if (_isPreview) return;
+  Future<bool> deleteCard(String cardId) async {
+    if (_isPreview) {
+      final nextCards =
+          state.allCards.where((c) => c.cardId != cardId).toList();
+      state = state.copyWith(
+        allCards: nextCards,
+        decks: _recomputeDecksFromCards(state.decks, nextCards),
+        statusBanner: '已删除该闪卡',
+      );
+      return true;
+    }
+
+    final prevCards = state.allCards;
+    final prevDecks = state.decks;
+    final nextCards = prevCards.where((c) => c.cardId != cardId).toList();
+    final nextDecks = _recomputeDecksFromCards(prevDecks, nextCards);
+
+    // Optimistic UI removal for snappy feedback
+    state = state.copyWith(
+      allCards: nextCards,
+      decks: nextDecks,
+      syncing: true,
+      clearError: true,
+    );
+    try {
+      await _repo.deleteCard(cardId);
+      await _store.saveCache(
+        lastSeq: state.lastSeq,
+        decks: nextDecks,
+        cards: nextCards,
+      );
+      state = state.copyWith(
+        syncing: false,
+        statusBanner: '已删除该闪卡',
+      );
+      return true;
+    } catch (e) {
+      state = state.copyWith(
+        allCards: prevCards,
+        decks: prevDecks,
+        syncing: false,
+        errorMessage: '删除闪卡失败：$e',
+      );
+      return false;
+    }
+  }
+
+  Future<bool> deleteDeck(String deckId) async {
+    final target = state.decks.where((d) => d.id == deckId).firstOrNull;
+    if (_isPreview) {
+      if (target == null) return false;
+      final prefix = '${target.name}::';
+      final nextDecks = state.decks
+          .where((d) => d.id != deckId && !d.name.startsWith(prefix))
+          .toList();
+      final nextCards = state.allCards
+          .where((c) => c.deckId != deckId && !c.deckName.startsWith(prefix))
+          .toList();
+      state = state.copyWith(
+        decks: _recomputeDecksFromCards(nextDecks, nextCards),
+        allCards: nextCards,
+        clearSelectedDeck: state.selectedDeckId == deckId,
+        statusBanner: '已删除牌组',
+      );
+      return true;
+    }
     state = state.copyWith(syncing: true, clearError: true);
     try {
       await _repo.deleteDeck(deckId);
+      final prefix = target != null ? '${target.name}::' : null;
+      final nextDecks = state.decks
+          .where(
+            (d) =>
+                d.id != deckId &&
+                (prefix == null || !d.name.startsWith(prefix)),
+          )
+          .toList();
+      final nextCards = state.allCards
+          .where(
+            (c) =>
+                c.deckId != deckId &&
+                (prefix == null || !c.deckName.startsWith(prefix)),
+          )
+          .toList();
+      await _store.saveCache(
+        lastSeq: state.lastSeq,
+        decks: nextDecks,
+        cards: nextCards,
+      );
       state = state.copyWith(
+        decks: _recomputeDecksFromCards(nextDecks, nextCards),
+        allCards: nextCards,
         clearSelectedDeck: state.selectedDeckId == deckId,
         syncing: false,
         statusBanner: '已删除牌组',
       );
       await syncNow(silent: true);
+      return true;
     } catch (e) {
       state = state.copyWith(syncing: false, errorMessage: e.toString());
+      return false;
     }
   }
 

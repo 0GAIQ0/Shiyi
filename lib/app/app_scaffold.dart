@@ -10,6 +10,7 @@ import '../core/theme/theme_controller.dart';
 import '../core/theme/theme_models.dart';
 import '../core/widgets/liquid_glass_nav_bar.dart';
 import '../features/auth/providers/auth_provider.dart';
+import '../features/settings/providers/app_update_provider.dart';
 
 /// Root adaptive application shell:
 /// - Renders optional custom wallpaper + blur + brightness-aware scrim behind all pages
@@ -29,6 +30,8 @@ class ShiyiAppShell extends ConsumerWidget {
     final themeState = ref.watch(themeControllerProvider);
     final config = themeState.config;
     final auth = ref.watch(authProvider);
+    final hasUpdate =
+        ref.watch(appUpdateProvider.select((s) => s.hasUpdate));
     final scheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
@@ -99,20 +102,42 @@ class ShiyiAppShell extends ConsumerWidget {
                 InkWell(
                   onTap: () => context.push('/settings'),
                   borderRadius: BorderRadius.circular(20),
-                  child: CircleAvatar(
-                    radius: 18,
-                    backgroundColor: scheme.primaryContainer,
-                    foregroundColor: scheme.onPrimaryContainer,
-                    child: Text(
-                      (auth.user?.displayName.isNotEmpty == true
-                              ? auth.user!.displayName.characters.first
-                              : '拾')
-                          .toUpperCase(),
-                      style: const TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      CircleAvatar(
+                        radius: 18,
+                        backgroundColor: scheme.primaryContainer,
+                        foregroundColor: scheme.onPrimaryContainer,
+                        child: Text(
+                          (auth.user?.displayName.isNotEmpty == true
+                                  ? auth.user!.displayName.characters.first
+                                  : '拾')
+                              .toUpperCase(),
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                       ),
-                    ),
+                      if (hasUpdate)
+                        Positioned(
+                          right: -1,
+                          top: -1,
+                          child: Container(
+                            width: 10,
+                            height: 10,
+                            decoration: BoxDecoration(
+                              color: scheme.error,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: scheme.surface,
+                                width: 1.5,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ),
               ],

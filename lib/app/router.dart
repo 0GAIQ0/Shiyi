@@ -7,6 +7,7 @@ import '../features/auth/presentation/security_settings_screen.dart';
 import '../features/auth/providers/auth_provider.dart';
 import '../features/cards/presentation/review_screen.dart';
 import '../features/exams/presentation/crop_workbench_screen.dart';
+import '../features/settings/presentation/about_update_screen.dart';
 import '../features/settings/presentation/ai_settings_screen.dart';
 import '../features/settings/presentation/appearance_settings_screen.dart';
 import '../features/settings/presentation/settings_screen.dart';
@@ -115,6 +116,10 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/settings/security',
         builder: (context, state) => const SecuritySettingsScreen(),
+      ),
+      GoRoute(
+        path: '/settings/about',
+        builder: (context, state) => const AboutUpdateScreen(),
       ),
     ],
   );

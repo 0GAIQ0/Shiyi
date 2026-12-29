@@ -7,6 +7,7 @@ import '../../../core/layout/window_size_class.dart';
 import '../../../core/theme/theme_controller.dart';
 import '../../../core/widgets/shiyi_surface_card.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../providers/app_update_provider.dart';
 
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
@@ -14,6 +15,7 @@ class SettingsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final auth = ref.watch(authProvider);
+    final update = ref.watch(appUpdateProvider);
     final theme = ref.watch(themeControllerProvider).config;
     final layout = AdaptiveLayoutInfo.of(context);
     final scheme = Theme.of(context).colorScheme;
@@ -128,6 +130,48 @@ class SettingsScreen extends ConsumerWidget {
                         subtitle: Text(
                           auth.serverUrl.isEmpty ? '未配置' : auth.serverUrl,
                         ),
+                      ),
+                      const Divider(indent: 56),
+                      ListTile(
+                        leading: Icon(
+                          update.hasUpdate
+                              ? Icons.system_update_rounded
+                              : Icons.info_outline_rounded,
+                          color: update.hasUpdate ? scheme.primary : null,
+                        ),
+                        title: const Text('关于拾遗与检查更新'),
+                        subtitle: Text(
+                          update.hasUpdate && update.latestRelease != null
+                              ? '当前 v${update.currentVersion} · 发现新版本 ${update.latestRelease!.tagName}'
+                              : '当前版本 v${update.currentVersion} (Build ${update.currentBuild}) · GitHub 自动更新',
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (update.hasUpdate && update.latestRelease != null)
+                              Container(
+                                margin: const EdgeInsets.only(right: 6),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: scheme.primary,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  '新版本',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: scheme.onPrimary,
+                                  ),
+                                ),
+                              ),
+                            const Icon(Icons.chevron_right_rounded),
+                          ],
+                        ),
+                        onTap: () => context.push('/settings/about'),
                       ),
                     ],
                   ),

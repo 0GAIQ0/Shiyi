@@ -199,6 +199,90 @@
     .dark-soft-img img {
       filter: brightness(0.92) contrast(0.96);
     }
+
+    /* PDF Embed Card & Inline Link */
+    .pdf-embed-card {
+      margin: 0.9em 0;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      background: var(--surface-subtle);
+      overflow: hidden;
+      cursor: pointer;
+      transition: border-color 0.15s ease, transform 0.12s ease;
+    }
+    .pdf-embed-card:active {
+      transform: scale(0.99);
+    }
+    .pdf-preview-wrap {
+      background: rgba(0, 0, 0, 0.03);
+      max-height: 360px;
+      overflow: hidden;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      border-bottom: 1px solid var(--border);
+    }
+    .pdf-preview-img {
+      margin: 0 !important;
+      border-radius: 0 !important;
+      width: 100%;
+      max-height: 360px;
+      object-fit: cover;
+      object-position: top center;
+    }
+    .pdf-card-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 11px 14px;
+    }
+    .pdf-badge {
+      flex-shrink: 0;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      padding: 3px 7px;
+      border-radius: 6px;
+      background: rgba(217, 48, 37, 0.14);
+      color: #d93025;
+    }
+    .pdf-card-meta {
+      flex: 1;
+      min-width: 0;
+    }
+    .pdf-card-name {
+      font-size: 0.94em;
+      font-weight: 600;
+      color: var(--fg);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .pdf-card-sub {
+      font-size: 0.8em;
+      color: var(--fg-muted);
+      margin-top: 2px;
+    }
+    .pdf-open-pill {
+      flex-shrink: 0;
+      font-size: 0.82em;
+      font-weight: 600;
+      color: var(--primary);
+      background: var(--primary-soft);
+      padding: 5px 10px;
+      border-radius: 999px;
+    }
+    a.pdf-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 8px;
+      border-radius: 6px;
+      background: rgba(217, 48, 37, 0.1);
+      color: #c5221f;
+      font-weight: 500;
+      text-decoration: none;
+    }
   </style>
 </head>
 <body>
@@ -231,12 +315,93 @@
         return md.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "");
       }
 
-      function resolveAssetSrc(rawTarget, assetUrls, serverBaseUrl) {
-        const clean = rawTarget.replace(/^\.\//, "").trim();
-        const direct = assetUrls[clean] || assetUrls[clean.split("/").pop()];
+      function escapeHtmlAttr(str) {
+        return String(str || "")
+          .replace(/&/g, "&amp;")
+          .replace(/"/g, "&quot;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;");
+      }
+
+      function parsePdfPageFromFragment(fragment) {
+        const m = String(fragment || "").match(/(?:^|[&#])page=(\d+)/i);
+        return m ? Math.max(1, parseInt(m[1], 10)) : 1;
+      }
+
+      function buildPdfPageUrl(pdfUrl, page, dpi) {
+        try {
+          const u = new URL(pdfUrl, window.location.href);
+          u.pathname = u.pathname.replace(/\/+$/, "") + `/pdf-page/${page}`;
+          u.searchParams.set("dpi", String(dpi || 110));
+          return u.toString();
+        } catch (_) {
+          const parts = String(pdfUrl).split("?");
+          const query = parts[1] ? `${parts[1]}&dpi=${dpi || 110}` : `dpi=${dpi || 110}`;
+          return `${parts[0].replace(/\/+$/, "")}/pdf-page/${page}?${query}`;
+        }
+      }
+
+      function resolveAssetInfo(rawTarget, assetUrls, serverBaseUrl) {
+        const raw = String(rawTarget || "").trim();
+        const hashIdx = raw.indexOf("#");
+        const pathPart = (hashIdx >= 0 ? raw.slice(0, hashIdx) : raw).trim();
+        const fragment = hashIdx >= 0 ? raw.slice(hashIdx + 1).trim() : "";
+
+        let decoded = pathPart;
+        try { decoded = decodeURIComponent(pathPart); } catch (_) {}
+        const clean = decoded.replace(/^\.\//, "").replace(/^\/+/, "").trim();
+        const baseName = clean.split("/").pop();
+
+        let direct = assetUrls[clean] || assetUrls[pathPart] || assetUrls[baseName];
+        if (!direct && clean) {
+          const lowerClean = clean.toLowerCase();
+          const lowerBase = (baseName || "").toLowerCase();
+          for (const key of Object.keys(assetUrls)) {
+            const lk = key.toLowerCase();
+            if (lk === lowerClean || lk.endsWith("/" + lowerClean) || lk.split("/").pop() === lowerBase) {
+              direct = assetUrls[key];
+              break;
+            }
+          }
+        }
         if (!direct) return null;
-        if (/^https?:\/\//i.test(direct) || direct.startsWith("data:")) return direct;
-        return (serverBaseUrl || "").replace(/\/+$/, "") + direct;
+
+        const src = (/^https?:\/\//i.test(direct) || direct.startsWith("data:"))
+          ? direct
+          : (serverBaseUrl || "").replace(/\/+$/, "") + direct;
+        const isPdf = /\.pdf$/i.test(clean);
+        const page = parsePdfPageFromFragment(fragment);
+        return { src, clean, filename: baseName || clean, isPdf, page, fragment };
+      }
+
+      function resolveAssetSrc(rawTarget, assetUrls, serverBaseUrl) {
+        const info = resolveAssetInfo(rawTarget, assetUrls, serverBaseUrl);
+        return info ? info.src : null;
+      }
+
+      function buildPdfEmbedHtml(info, aliasLabel) {
+        const displayName = escapeHtmlAttr(aliasLabel || info.filename);
+        const subText = info.page > 1
+          ? `PDF 文档 · 定位至第 ${info.page} 页 · 点击全屏阅读`
+          : `PDF 文档 · 点击全屏阅读`;
+        const thumbUrl = escapeHtmlAttr(buildPdfPageUrl(info.src, info.page, 110));
+        const safeUrl = escapeHtmlAttr(info.src);
+        const safeFilename = escapeHtmlAttr(info.filename);
+        return (
+          `<div class="pdf-embed-card" data-pdf-url="${safeUrl}" data-pdf-name="${safeFilename}" data-pdf-page="${info.page}">` +
+            `<div class="pdf-preview-wrap">` +
+              `<img class="pdf-preview-img" src="${thumbUrl}" alt="${displayName}" loading="lazy" />` +
+            `</div>` +
+            `<div class="pdf-card-bar">` +
+              `<span class="pdf-badge">PDF</span>` +
+              `<div class="pdf-card-meta">` +
+                `<div class="pdf-card-name">${displayName}</div>` +
+                `<div class="pdf-card-sub">${subText}</div>` +
+              `</div>` +
+              `<span class="pdf-open-pill">阅读</span>` +
+            `</div>` +
+          `</div>`
+        );
       }
 
       function renderMarkdownWithObsidian(rawMd, opts) {
@@ -283,30 +448,41 @@
         text = text.replace(/(?<!\\)\$(?!\$)([^\n$]+?)(?<!\\)\$(?!\$)/g, (_, expr) => stashMath(expr, false));
         text = text.replace(/\\\((.+?)\\\)/g, (_, expr) => stashMath(expr, false));
 
-        // 3. Transform Obsidian embeds ![[image.png|width]]
+        // 3. Transform Obsidian embeds ![[image.png|width]] and ![[doc.pdf#page=N]]
         text = text.replace(/!\[\[([^\]\n]+)\]\]/g, (_, inner) => {
           const parts = inner.split("|");
           const target = parts[0].trim();
           const sizeHint = parts[1] ? parts[1].trim() : "";
-          const src = resolveAssetSrc(target, assetUrls, serverBaseUrl);
-          if (!src) {
-            return `<span class="wikilink unresolved">[附件: ${target}]</span>`;
+          const info = resolveAssetInfo(target, assetUrls, serverBaseUrl);
+          if (!info) {
+            return `<span class="wikilink unresolved">[附件: ${escapeHtmlAttr(target)}]</span>`;
+          }
+          if (info.isPdf) {
+            return buildPdfEmbedHtml(info, sizeHint && !/^\d+$/.test(sizeHint) ? sizeHint : "");
           }
           const widthAttr = /^\d+$/.test(sizeHint) ? ` style="width:${sizeHint}px"` : "";
-          return `<img class="obs-img" src="${src}" alt="${target}"${widthAttr} />`;
+          return `<img class="obs-img" src="${escapeHtmlAttr(info.src)}" alt="${escapeHtmlAttr(info.filename)}"${widthAttr} />`;
         });
 
-        // 4. Transform Obsidian [[WikiLinks]]
+        // 4. Transform Obsidian [[WikiLinks]] (including [[file.pdf#page=2|课件]] & [[img.png]])
         text = text.replace(/(?<!!)\[\[([^\]\n]+)\]\]/g, (_, inner) => {
           const parts = inner.split("|");
           const rawTarget = parts[0].trim();
           const alias = parts[1] ? parts[1].trim() : "";
           const noteKey = rawTarget.split("#")[0].trim();
           const label = alias || rawTarget;
+          const assetInfo = noteKey ? resolveAssetInfo(rawTarget, assetUrls, serverBaseUrl) : null;
+          if (assetInfo && assetInfo.isPdf) {
+            const pageLabel = assetInfo.page > 1 && !alias ? ` (P.${assetInfo.page})` : "";
+            return `<a class="pdf-link" href="#pdf" data-pdf-url="${escapeHtmlAttr(assetInfo.src)}" data-pdf-name="${escapeHtmlAttr(assetInfo.filename)}" data-pdf-page="${assetInfo.page}">PDF · ${escapeHtmlAttr(alias || assetInfo.filename)}${pageLabel}</a>`;
+          }
+          if (assetInfo) {
+            return `<a class="wikilink" href="#asset-img" data-img-src="${escapeHtmlAttr(assetInfo.src)}">${escapeHtmlAttr(label)}</a>`;
+          }
           const isResolved = !noteKey || Boolean(resolvedLinks[noteKey]);
           const cls = isResolved ? "wikilink" : "wikilink unresolved";
-          const safeTarget = rawTarget.replace(/"/g, "&quot;");
-          return `<a class="${cls}" href="#wikilink" data-target="${safeTarget}">${label}</a>`;
+          const safeTarget = escapeHtmlAttr(rawTarget);
+          return `<a class="${cls}" href="#wikilink" data-target="${safeTarget}">${escapeHtmlAttr(label)}</a>`;
         });
 
         // 5. Transform Obsidian ==highlight==
@@ -318,7 +494,7 @@
 
         // 7. Sanitize HTML via DOMPurify before restoring trusted KaTeX output
         const cleanHtml = window.DOMPurify.sanitize(dirtyHtml, {
-          ADD_ATTR: ["data-target", "style", "class"],
+          ADD_ATTR: ["data-target", "data-pdf-url", "data-pdf-name", "data-pdf-page", "data-img-src", "loading", "style", "class"],
         });
 
         const finalHtml = cleanHtml.replace(/SHIYIMATH(\d+)END/g, (_, idx) => mathStashes[Number(idx)] || "");
@@ -383,10 +559,15 @@
           });
         }
 
-        // 12. Bind wikilink & image clicks
+        // 12. Bind wikilink, PDF & image clicks
         root.querySelectorAll("a.wikilink").forEach((a) => {
           a.addEventListener("click", (ev) => {
             ev.preventDefault();
+            const imgSrc = a.getAttribute("data-img-src");
+            if (imgSrc) {
+              sendToHost({ type: "image", src: imgSrc });
+              return;
+            }
             const target = a.getAttribute("data-target") || "";
             if (target.startsWith("#")) {
               window.scrollToHeading(slugifyHeading(target.slice(1)));
@@ -396,8 +577,47 @@
           });
         });
 
-        // Resolve relative markdown ![](img.png) images as well
+        // Bind embedded PDF cards & inline PDF links
+        root.querySelectorAll("[data-pdf-url]").forEach((el) => {
+          const previewImg = el.querySelector(".pdf-preview-img");
+          if (previewImg) {
+            previewImg.addEventListener("error", () => {
+              const wrap = el.querySelector(".pdf-preview-wrap");
+              if (wrap) wrap.style.display = "none";
+            });
+          }
+          el.addEventListener("click", (ev) => {
+            ev.preventDefault();
+            const url = el.getAttribute("data-pdf-url") || "";
+            const filename = el.getAttribute("data-pdf-name") || "document.pdf";
+            const page = parseInt(el.getAttribute("data-pdf-page") || "1", 10) || 1;
+            if (url) sendToHost({ type: "pdf", url, filename, page });
+          });
+        });
+
+        // Resolve standard Markdown PDF links: [label](path/to/file.pdf#page=2)
+        root.querySelectorAll("a[href]").forEach((a) => {
+          if (a.classList.contains("wikilink") || a.hasAttribute("data-pdf-url")) return;
+          const href = (a.getAttribute("href") || "").trim();
+          if (!href || href.startsWith("#") || /^https?:\/\//i.test(href) || href.startsWith("mailto:")) return;
+          const info = resolveAssetInfo(href, assetUrls, serverBaseUrl);
+          if (info && info.isPdf) {
+            a.classList.add("pdf-link");
+            a.addEventListener("click", (ev) => {
+              ev.preventDefault();
+              sendToHost({ type: "pdf", url: info.src, filename: info.filename, page: info.page });
+            });
+          } else if (info) {
+            a.addEventListener("click", (ev) => {
+              ev.preventDefault();
+              sendToHost({ type: "image", src: info.src });
+            });
+          }
+        });
+
+        // Resolve relative markdown ![](img.png) images as well (skip PDF preview thumbnails)
         root.querySelectorAll("img").forEach((img) => {
+          if (img.classList.contains("pdf-preview-img")) return;
           const rawSrc = img.getAttribute("src") || "";
           if (!/^https?:\/\//i.test(rawSrc) && !rawSrc.startsWith("data:")) {
             const resolved = resolveAssetSrc(rawSrc, assetUrls, serverBaseUrl);

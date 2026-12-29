@@ -153,6 +153,12 @@ class ShiyiApiClient {
         case DioExceptionType.connectionError:
           return const ApiException('无法连接到服务器，请确认服务器地址与 HTTPS 反代配置');
         default:
+          if (status == 301 || status == 302 || status == 307 || status == 308) {
+            return ApiException(
+              '服务器返回重定向（HTTP $status），请确认服务器地址以 https:// 开头',
+              statusCode: status,
+            );
+          }
           return ApiException('请求失败（HTTP ${status ?? '-'}）', statusCode: status);
       }
     }

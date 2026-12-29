@@ -19,10 +19,24 @@ class LocalStorageService {
     aOptions: AndroidOptions(),
   );
 
+  static String normalizeServerUrl(String raw) {
+    var cleaned = raw.trim().replaceAll(RegExp(r'/+$'), '');
+    if (cleaned.isEmpty) return '';
+    if (!RegExp(r'^https?://', caseSensitive: false).hasMatch(cleaned)) {
+      final lower = cleaned.toLowerCase();
+      final isLocal = lower.startsWith('localhost') ||
+          lower.startsWith('127.') ||
+          lower.startsWith('10.') ||
+          lower.startsWith('192.168.');
+      cleaned = '${isLocal ? 'http' : 'https'}://$cleaned';
+    }
+    return cleaned;
+  }
+
   Future<String> getServerUrl() async {
     final prefs = await SharedPreferences.getInstance();
     final saved = prefs.getString(_kServerUrl)?.trim();
-    if (saved != null && saved.isNotEmpty) return saved;
+    if (saved != null && saved.isNotEmpty) return normalizeServerUrl(saved);
     if (kIsWeb) {
       return Uri.base.origin;
     }
@@ -31,7 +45,7 @@ class LocalStorageService {
   }
 
   Future<void> setServerUrl(String url) async {
-    final cleaned = url.trim().replaceAll(RegExp(r'/+$'), '');
+    final cleaned = normalizeServerUrl(url);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kServerUrl, cleaned);
   }

@@ -15,6 +15,7 @@ class PlatformNoteRenderer extends StatefulWidget {
     required this.lineHeight,
     required this.onWikiLinkTap,
     required this.onImageTap,
+    this.onPdfTap,
     this.controller,
     this.initialScrollSlug,
   });
@@ -25,6 +26,7 @@ class PlatformNoteRenderer extends StatefulWidget {
   final double lineHeight;
   final ValueChanged<String> onWikiLinkTap;
   final ValueChanged<String> onImageTap;
+  final NotePdfTapCallback? onPdfTap;
   final NoteRendererController? controller;
   final String? initialScrollSlug;
 
@@ -96,6 +98,11 @@ class _PlatformNoteRendererState extends State<PlatformNoteRenderer> {
         widget.onWikiLinkTap(map['target'] as String);
       } else if (type == 'image' && map['src'] is String) {
         widget.onImageTap(map['src'] as String);
+      } else if (type == 'pdf' && map['url'] is String) {
+        final url = map['url'] as String;
+        final filename = (map['filename'] as String?) ?? 'document.pdf';
+        final page = (map['page'] as num?)?.toInt() ?? 1;
+        widget.onPdfTap?.call(url, filename, page);
       }
     } catch (_) {}
   }

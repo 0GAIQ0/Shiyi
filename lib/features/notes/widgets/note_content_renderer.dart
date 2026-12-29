@@ -22,6 +22,12 @@ class NoteRendererController {
   }
 }
 
+typedef NotePdfTapCallback = void Function(
+  String url,
+  String filename,
+  int page,
+);
+
 class NoteContentRenderer extends StatelessWidget {
   const NoteContentRenderer({
     super.key,
@@ -31,6 +37,7 @@ class NoteContentRenderer extends StatelessWidget {
     required this.lineHeight,
     required this.onWikiLinkTap,
     required this.onImageTap,
+    this.onPdfTap,
     this.controller,
     this.initialScrollSlug,
   });
@@ -41,6 +48,7 @@ class NoteContentRenderer extends StatelessWidget {
   final double lineHeight;
   final ValueChanged<String> onWikiLinkTap;
   final ValueChanged<String> onImageTap;
+  final NotePdfTapCallback? onPdfTap;
   final NoteRendererController? controller;
   final String? initialScrollSlug;
 
@@ -53,6 +61,7 @@ class NoteContentRenderer extends StatelessWidget {
       lineHeight: lineHeight,
       onWikiLinkTap: onWikiLinkTap,
       onImageTap: onImageTap,
+      onPdfTap: onPdfTap,
       controller: controller,
       initialScrollSlug: initialScrollSlug,
     );

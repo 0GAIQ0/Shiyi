@@ -9,6 +9,7 @@ import '../../notes/models/note_models.dart';
 import '../../notes/presentation/add_note_source_sheet.dart';
 import '../../notes/providers/notes_provider.dart';
 import '../../notes/widgets/note_content_renderer.dart';
+import '../../notes/widgets/note_pdf_viewer_screen.dart';
 
 class NotesPage extends ConsumerStatefulWidget {
   const NotesPage({super.key});
@@ -49,6 +50,18 @@ class _NotesPageState extends ConsumerState<NotesPage> {
     if (err != null && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
     }
+  }
+
+  void _openPdfViewer(String url, String filename, int page) {
+    Navigator.of(context, rootNavigator: true).push(
+      MaterialPageRoute<void>(
+        builder: (_) => NotePdfViewerScreen(
+          pdfUrl: url,
+          filename: filename,
+          initialPage: page,
+        ),
+      ),
+    );
   }
 
   void _showImageZoom(String src) {
@@ -199,6 +212,7 @@ class _NotesPageState extends ConsumerState<NotesPage> {
         builder: (_) => _FullScreenPhoneNoteReader(
           onWikiLinkTap: _handleWikiLink,
           onImageTap: _showImageZoom,
+          onPdfTap: _openPdfViewer,
           onTypographyTap: _showTypographySheet,
         ),
       ),
@@ -848,6 +862,7 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                                       initialScrollSlug: st.pendingScrollSlug,
                                       onWikiLinkTap: _handleWikiLink,
                                       onImageTap: _showImageZoom,
+                                      onPdfTap: _openPdfViewer,
                                     ),
                             ),
                             // Backlinks footer
@@ -897,11 +912,13 @@ class _FullScreenPhoneNoteReader extends ConsumerStatefulWidget {
   const _FullScreenPhoneNoteReader({
     required this.onWikiLinkTap,
     required this.onImageTap,
+    required this.onPdfTap,
     required this.onTypographyTap,
   });
 
   final ValueChanged<String> onWikiLinkTap;
   final ValueChanged<String> onImageTap;
+  final NotePdfTapCallback onPdfTap;
   final VoidCallback onTypographyTap;
 
   @override
@@ -997,6 +1014,7 @@ class _FullScreenPhoneNoteReaderState
                           initialScrollSlug: st.pendingScrollSlug,
                           onWikiLinkTap: widget.onWikiLinkTap,
                           onImageTap: widget.onImageTap,
+                          onPdfTap: widget.onPdfTap,
                         ),
                       ),
                       if (note.backlinks.isNotEmpty) ...[

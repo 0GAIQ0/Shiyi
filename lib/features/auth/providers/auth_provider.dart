@@ -143,7 +143,7 @@ class AuthNotifier extends Notifier<AuthState> {
   }
 
   Future<void> setServerUrl(String url) async {
-    final cleaned = url.trim().replaceAll(RegExp(r'/+$'), '');
+    final cleaned = LocalStorageService.normalizeServerUrl(url);
     await _storage.setServerUrl(cleaned);
     state = state.copyWith(serverUrl: cleaned, clearError: true);
   }

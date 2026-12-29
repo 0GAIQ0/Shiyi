@@ -24,12 +24,47 @@ class ExamsRepository {
     }
   }
 
+  Future<({bool ok, String message, List<String> models, String endpointUsed})>
+      probeAiProvider({
+    required String protocol,
+    required String baseUrl,
+    String apiKey = '',
+    String? providerId,
+  }) async {
+    try {
+      final resp = await _api.dio.post<Map<String, dynamic>>(
+        '/ai-providers/probe',
+        data: {
+          'protocol': protocol,
+          'base_url': baseUrl,
+          'api_key': apiKey,
+          if (providerId != null && providerId.isNotEmpty)
+            'provider_id': providerId,
+        },
+        options: Options(receiveTimeout: const Duration(seconds: 40)),
+      );
+      final data = resp.data ?? const {};
+      return (
+        ok: data['ok'] as bool? ?? false,
+        message: data['message'] as String? ?? '',
+        models: (data['models'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString())
+            .where((e) => e.isNotEmpty)
+            .toList(),
+        endpointUsed: data['endpoint_used'] as String? ?? '',
+      );
+    } catch (e) {
+      throw ShiyiApiClient.mapDioError(e);
+    }
+  }
+
   Future<AiProviderModel> createAiProvider({
     required String name,
     required String protocol,
     required String baseUrl,
     required String apiKey,
-    required Map<String, String> modelRouting,
+    Map<String, String> modelRouting = const {},
+    List<String> availableModels = const [],
     bool isDefault = true,
     bool isShared = false,
   }) async {
@@ -41,10 +76,52 @@ class ExamsRepository {
           'protocol': protocol,
           'base_url': baseUrl,
           'api_key': apiKey,
-          'model_routing': modelRouting,
+          'model_routing': {
+            'crop': modelRouting['crop'] ?? '',
+            'grade': modelRouting['grade'] ?? '',
+            'flashcard': modelRouting['flashcard'] ?? '',
+          },
+          'available_models': availableModels,
           'is_default': isDefault,
           'is_shared': isShared,
         },
+      );
+      return AiProviderModel.fromJson(resp.data!);
+    } catch (e) {
+      throw ShiyiApiClient.mapDioError(e);
+    }
+  }
+
+  Future<AiProviderModel> updateAiProvider(
+    String id, {
+    String? name,
+    String? protocol,
+    String? baseUrl,
+    String? apiKey,
+    Map<String, String>? modelRouting,
+    List<String>? availableModels,
+    bool? isDefault,
+    bool? isShared,
+  }) async {
+    try {
+      final body = <String, dynamic>{
+        'name': ?name,
+        'protocol': ?protocol,
+        'base_url': ?baseUrl,
+        if (apiKey != null && apiKey.trim().isNotEmpty) 'api_key': apiKey.trim(),
+        if (modelRouting != null)
+          'model_routing': {
+            'crop': modelRouting['crop'] ?? '',
+            'grade': modelRouting['grade'] ?? '',
+            'flashcard': modelRouting['flashcard'] ?? '',
+          },
+        'available_models': ?availableModels,
+        'is_default': ?isDefault,
+        'is_shared': ?isShared,
+      };
+      final resp = await _api.dio.patch<Map<String, dynamic>>(
+        '/ai-providers/$id',
+        data: body,
       );
       return AiProviderModel.fromJson(resp.data!);
     } catch (e) {
@@ -60,7 +137,30 @@ class ExamsRepository {
     }
   }
 
-  Future<({bool ok, String message, String modelTested})> testAiProvider(
+  Future<({bool ok, String message, List<String> models, String endpointUsed})>
+      refreshAiProviderModels(String id) async {
+    try {
+      final resp = await _api.dio.post<Map<String, dynamic>>(
+        '/ai-providers/$id/models',
+        options: Options(receiveTimeout: const Duration(seconds: 40)),
+      );
+      final data = resp.data ?? const {};
+      return (
+        ok: data['ok'] as bool? ?? false,
+        message: data['message'] as String? ?? '',
+        models: (data['models'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString())
+            .where((e) => e.isNotEmpty)
+            .toList(),
+        endpointUsed: data['endpoint_used'] as String? ?? '',
+      );
+    } catch (e) {
+      throw ShiyiApiClient.mapDioError(e);
+    }
+  }
+
+  Future<({bool ok, String message, String modelTested, List<String> models})>
+      testAiProvider(
     String id,
   ) async {
     try {
@@ -73,6 +173,10 @@ class ExamsRepository {
         ok: data['ok'] as bool? ?? false,
         message: data['message'] as String? ?? '',
         modelTested: data['model_tested'] as String? ?? '',
+        models: (data['models'] as List<dynamic>? ?? const [])
+            .map((e) => e.toString())
+            .where((e) => e.isNotEmpty)
+            .toList(),
       );
     } catch (e) {
       throw ShiyiApiClient.mapDioError(e);

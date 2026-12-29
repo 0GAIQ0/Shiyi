@@ -157,6 +157,318 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
     ctrl.dispose();
   }
 
+  Future<void> _showAiModelPickerSheet() async {
+    final aiState = ref.read(aiProvidersProvider);
+    final isPreview = ref.read(authProvider).isPreviewMode;
+    if (aiState.providers.isEmpty) {
+      if (mounted) context.push('/settings/ai');
+      return;
+    }
+
+    String selectedProviderId =
+        aiState.defaultProvider?.id ?? aiState.providers.first.id;
+    String targetTask = 'grade'; // grade | crop | all
+    final searchCtrl = TextEditingController();
+    final manualCtrl = TextEditingController();
+    String? feedbackMsg;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      useRootNavigator: true,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => Consumer(
+          builder: (ctx, ref, _) {
+            final scheme = Theme.of(ctx).colorScheme;
+            final currentState = ref.watch(aiProvidersProvider);
+            final providers = currentState.providers;
+            final active = providers
+                    .where((p) => p.id == selectedProviderId)
+                    .firstOrNull ??
+                currentState.defaultProvider ??
+                providers.first;
+            final query = searchCtrl.text.trim().toLowerCase();
+            final filteredModels = active.availableModels
+                .where((m) => query.isEmpty || m.toLowerCase().contains(query))
+                .toList();
+            final currentModel = targetTask == 'crop'
+                ? active.cropModel
+                : active.gradeModel;
+            final isRefreshing = currentState.testingId == active.id;
+
+            Future<void> applyModel(String modelId) async {
+              final m = modelId.trim();
+              if (m.isEmpty) return;
+              final nextRouting = Map<String, String>.from(active.modelRouting);
+              if (targetTask == 'all') {
+                nextRouting['crop'] = m;
+                nextRouting['grade'] = m;
+                nextRouting['flashcard'] = m;
+              } else {
+                nextRouting[targetTask] = m;
+              }
+              final ok = await ref
+                  .read(aiProvidersProvider.notifier)
+                  .updateProvider(
+                    active.id,
+                    modelRouting: nextRouting,
+                    isDefault: true,
+                  );
+              if (ok && ctx.mounted) {
+                Navigator.of(ctx).pop();
+              }
+              if (ok && mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      '已切换${targetTask == 'crop' ? '切题' : targetTask == 'all' ? '全部' : '判卷'}模型为：$m',
+                    ),
+                  ),
+                );
+              }
+            }
+
+            return Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.of(ctx).viewInsets.bottom,
+              ),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(ctx).size.height * 0.82,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 0, 12, 8),
+                      child: Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              '选择判卷 AI 接口与模型',
+                              style: TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          TextButton.icon(
+                            onPressed: () {
+                              Navigator.of(ctx).pop();
+                              context.push('/settings/ai');
+                            },
+                            icon: const Icon(Icons.settings_outlined, size: 17),
+                            label: const Text('管理接口'),
+                          ),
+                        ],
+                      ),
+                    ),
+                    // Provider selector strip
+                    SizedBox(
+                      height: 40,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(horizontal: 20),
+                        itemCount: providers.length,
+                        separatorBuilder: (_, _) => const SizedBox(width: 8),
+                        itemBuilder: (_, idx) {
+                          final p = providers[idx];
+                          final isSelected = p.id == active.id;
+                          return ChoiceChip(
+                            label: Text(p.name),
+                            selected: isSelected,
+                            onSelected: (_) async {
+                              setLocal(() {
+                                selectedProviderId = p.id;
+                                feedbackMsg = null;
+                              });
+                              if (!isPreview && p.isOwner && !p.isDefault) {
+                                await ref
+                                    .read(aiProvidersProvider.notifier)
+                                    .updateProvider(p.id, isDefault: true);
+                              }
+                            },
+                          );
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    // Task selector & refresh models button
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: SegmentedButton<String>(
+                              showSelectedIcon: false,
+                              segments: const [
+                                ButtonSegment(
+                                  value: 'grade',
+                                  label: Text('判卷模型'),
+                                ),
+                                ButtonSegment(
+                                  value: 'crop',
+                                  label: Text('切题模型'),
+                                ),
+                                ButtonSegment(
+                                  value: 'all',
+                                  label: Text('全部统一'),
+                                ),
+                              ],
+                              selected: {targetTask},
+                              onSelectionChanged: (s) =>
+                                  setLocal(() => targetTask = s.first),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          IconButton.filledTonal(
+                            tooltip: '从接口刷新最新模型列表',
+                            onPressed: (isPreview || isRefreshing)
+                                ? null
+                                : () async {
+                                    final res = await ref
+                                        .read(aiProvidersProvider.notifier)
+                                        .refreshProviderModels(active.id);
+                                    setLocal(() => feedbackMsg = res.message);
+                                  },
+                            icon: isRefreshing
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.refresh_rounded, size: 19),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (feedbackMsg != null)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                        child: Text(
+                          feedbackMsg!,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: scheme.primary,
+                          ),
+                        ),
+                      ),
+                    const SizedBox(height: 10),
+                    if (active.availableModels.isNotEmpty) ...[
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 20),
+                        child: TextField(
+                          controller: searchCtrl,
+                          onChanged: (_) => setLocal(() {}),
+                          decoration: const InputDecoration(
+                            prefixIcon: Icon(Icons.search_rounded, size: 19),
+                            hintText: '筛选已拉取的模型…',
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Flexible(
+                        child: ListView.separated(
+                          shrinkWrap: true,
+                          padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+                          itemCount: filteredModels.length,
+                          separatorBuilder: (_, _) => const Divider(height: 1),
+                          itemBuilder: (_, idx) {
+                            final m = filteredModels[idx];
+                            final selected = m == currentModel;
+                            return ListTile(
+                              dense: true,
+                              leading: Icon(
+                                selected
+                                    ? Icons.check_circle_rounded
+                                    : Icons.smart_toy_outlined,
+                                size: 20,
+                                color: selected
+                                    ? scheme.primary
+                                    : scheme.onSurfaceVariant,
+                              ),
+                              title: Text(
+                                m,
+                                style: TextStyle(
+                                  fontWeight: selected
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                  color: selected ? scheme.primary : null,
+                                ),
+                              ),
+                              trailing: selected
+                                  ? Text(
+                                      '当前',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: scheme.primary,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    )
+                                  : null,
+                              onTap: isPreview ? null : () => applyModel(m),
+                            );
+                          },
+                        ),
+                      ),
+                    ] else ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 20),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Text(
+                              '该接口尚未拉取模型列表，点击右上角刷新按钮从服务端拉取，或手动指定模型 ID：',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    controller: manualCtrl,
+                                    decoration: InputDecoration(
+                                      hintText: currentModel,
+                                      labelText: '手动输入模型 ID',
+                                      isDense: true,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                FilledButton(
+                                  onPressed: isPreview
+                                      ? null
+                                      : () => applyModel(manualCtrl.text),
+                                  child: const Text('应用'),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+
+    searchCtrl.dispose();
+    manualCtrl.dispose();
+  }
+
   Future<void> _showPaperAnswerKeyDialog(ExamPaperDetailModel paper) async {
     final ctrl = TextEditingController(text: paper.answerKeyText);
     await showDialog<void>(
@@ -231,6 +543,11 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
       onSelectionChanged: (s) => setState(() => _modeIndex = s.first),
     );
 
+    final activeAi = aiState.defaultProvider;
+    final aiButtonLabel = activeAi == null
+        ? '配置 AI 接口'
+        : '${activeAi.name} · ${activeAi.gradeModel}';
+
     final topToolbar = Padding(
       padding: EdgeInsets.fromLTRB(
         layout.horizontalPadding,
@@ -243,16 +560,21 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
               children: [
                 modeToggle,
                 const Spacer(),
-                OutlinedButton.icon(
-                  onPressed: () => context.push('/settings/ai'),
-                  icon: Icon(
-                    aiState.providers.isEmpty
-                        ? Icons.key_off_outlined
-                        : Icons.smart_toy_outlined,
-                    size: 17,
-                  ),
-                  label: Text(
-                    aiState.providers.isEmpty ? '配置 AI 接口' : 'AI 接口',
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 280),
+                  child: OutlinedButton.icon(
+                    onPressed: _showAiModelPickerSheet,
+                    icon: Icon(
+                      activeAi == null
+                          ? Icons.key_off_outlined
+                          : Icons.smart_toy_outlined,
+                      size: 17,
+                    ),
+                    label: Text(
+                      aiButtonLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -271,7 +593,7 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                 Row(
                   children: [
                     Expanded(
-                      flex: 3,
+                      flex: 5,
                       child: FilledButton.icon(
                         onPressed: _handleUploadPaper,
                         icon: const Icon(Icons.upload_file_outlined, size: 17),
@@ -280,17 +602,17 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                     ),
                     const SizedBox(width: 10),
                     Expanded(
-                      flex: 2,
+                      flex: 5,
                       child: OutlinedButton.icon(
-                        onPressed: () => context.push('/settings/ai'),
+                        onPressed: _showAiModelPickerSheet,
                         icon: Icon(
-                          aiState.providers.isEmpty
+                          activeAi == null
                               ? Icons.key_off_outlined
                               : Icons.smart_toy_outlined,
                           size: 17,
                         ),
-                        label: const Text(
-                          'AI 接口',
+                        label: Text(
+                          activeAi == null ? '配置 AI' : activeAi.gradeModel,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -858,6 +1180,65 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                   border: OutlineInputBorder(),
                   labelText: '文字作答或手写补充说明（客观题/推导思路可直接输入）',
                 ),
+              ),
+              const SizedBox(height: 10),
+              Builder(
+                builder: (context) {
+                  final activeAi = ref.watch(aiProvidersProvider).defaultProvider;
+                  return InkWell(
+                    borderRadius: BorderRadius.circular(10),
+                    onTap: _showAiModelPickerSheet,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: scheme.outlineVariant.withValues(alpha: 0.7),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.smart_toy_outlined,
+                            size: 17,
+                            color: scheme.primary,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              activeAi == null
+                                  ? '未配置 AI 接口（点击前往配置）'
+                                  : '判卷模型：${activeAi.name} · ${activeAi.gradeModel}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          Text(
+                            activeAi == null ? '去配置' : '切换',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: scheme.primary,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          Icon(
+                            Icons.chevron_right_rounded,
+                            size: 18,
+                            color: scheme.primary,
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
               ),
               const SizedBox(height: 12),
               SizedBox(

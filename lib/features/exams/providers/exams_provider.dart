@@ -80,6 +80,7 @@ class AiProvidersNotifier extends Notifier<AiProvidersState> {
               'grade': 'gemini-2.5-pro',
               'flashcard': 'gemini-2.5-flash',
             },
+            availableModels: ['gemini-2.5-flash', 'gemini-2.5-pro'],
             isDefault: true,
             isShared: false,
             isOwner: true,
@@ -106,12 +107,32 @@ class AiProvidersNotifier extends Notifier<AiProvidersState> {
     }
   }
 
+  Future<({bool ok, String message, List<String> models})> probeProvider({
+    required String protocol,
+    required String baseUrl,
+    String apiKey = '',
+    String? providerId,
+  }) async {
+    try {
+      final res = await _repo.probeAiProvider(
+        protocol: protocol,
+        baseUrl: baseUrl,
+        apiKey: apiKey,
+        providerId: providerId,
+      );
+      return (ok: res.ok, message: res.message, models: res.models);
+    } catch (e) {
+      return (ok: false, message: '探测失败：$e', models: const <String>[]);
+    }
+  }
+
   Future<bool> addProvider({
     required String name,
     required String protocol,
     required String baseUrl,
     required String apiKey,
-    required Map<String, String> modelRouting,
+    Map<String, String> modelRouting = const {},
+    List<String> availableModels = const [],
     bool isDefault = true,
     bool isShared = false,
   }) async {
@@ -123,6 +144,7 @@ class AiProvidersNotifier extends Notifier<AiProvidersState> {
         baseUrl: baseUrl,
         apiKey: apiKey,
         modelRouting: modelRouting,
+        availableModels: availableModels,
         isDefault: isDefault,
         isShared: isShared,
       );
@@ -131,6 +153,60 @@ class AiProvidersNotifier extends Notifier<AiProvidersState> {
     } catch (e) {
       state = state.copyWith(loading: false, errorMessage: e.toString());
       return false;
+    }
+  }
+
+  Future<bool> updateProvider(
+    String id, {
+    String? name,
+    String? protocol,
+    String? baseUrl,
+    String? apiKey,
+    Map<String, String>? modelRouting,
+    List<String>? availableModels,
+    bool? isDefault,
+    bool? isShared,
+  }) async {
+    state = state.copyWith(loading: true, clearError: true);
+    try {
+      await _repo.updateAiProvider(
+        id,
+        name: name,
+        protocol: protocol,
+        baseUrl: baseUrl,
+        apiKey: apiKey,
+        modelRouting: modelRouting,
+        availableModels: availableModels,
+        isDefault: isDefault,
+        isShared: isShared,
+      );
+      await load();
+      return true;
+    } catch (e) {
+      state = state.copyWith(loading: false, errorMessage: e.toString());
+      return false;
+    }
+  }
+
+  Future<({bool ok, String message, List<String> models})>
+      refreshProviderModels(String id) async {
+    state = state.copyWith(testingId: id, clearError: true);
+    try {
+      final res = await _repo.refreshAiProviderModels(id);
+      if (res.ok) {
+        await load();
+      }
+      state = state.copyWith(
+        clearTesting: true,
+        testResultMessage: res.ok ? '✅ ${res.message}' : '❌ ${res.message}',
+      );
+      return (ok: res.ok, message: res.message, models: res.models);
+    } catch (e) {
+      state = state.copyWith(
+        clearTesting: true,
+        testResultMessage: '❌ 拉取模型失败：$e',
+      );
+      return (ok: false, message: '拉取模型失败：$e', models: const <String>[]);
     }
   }
 
@@ -152,6 +228,9 @@ class AiProvidersNotifier extends Notifier<AiProvidersState> {
     );
     try {
       final res = await _repo.testAiProvider(id);
+      if (res.ok && res.models.isNotEmpty) {
+        await load();
+      }
       state = state.copyWith(
         clearTesting: true,
         testResultMessage: res.ok ? '✅ ${res.message}' : '❌ ${res.message}',

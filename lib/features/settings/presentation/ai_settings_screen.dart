@@ -5,6 +5,7 @@ import '../../../app/app_scaffold.dart';
 import '../../../core/layout/window_size_class.dart';
 import '../../../core/widgets/shiyi_surface_card.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../exams/models/exam_models.dart';
 import '../../exams/providers/exams_provider.dart';
 
 class AiSettingsScreen extends ConsumerStatefulWidget {
@@ -15,190 +16,441 @@ class AiSettingsScreen extends ConsumerStatefulWidget {
 }
 
 class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
-  Future<void> _showAddProviderDialog() async {
-    final nameCtrl = TextEditingController(text: '我的 Gemini 模型');
+  Future<void> _showProviderDialog({AiProviderModel? existing}) async {
+    final isEditing = existing != null;
+    final nameCtrl = TextEditingController(
+      text: existing?.name ?? 'DeepSeek',
+    );
     final baseUrlCtrl = TextEditingController(
-      text: 'https://generativelanguage.googleapis.com',
+      text: existing?.baseUrl ?? 'https://api.deepseek.com',
     );
     final keyCtrl = TextEditingController();
-    final cropModelCtrl = TextEditingController(text: 'gemini-2.5-flash');
-    final gradeModelCtrl = TextEditingController(text: 'gemini-2.5-pro');
-    final cardModelCtrl = TextEditingController(text: 'gemini-2.5-flash');
-    String protocol = 'gemini';
-    bool isDefault = true;
-    bool isShared = false;
+    final cropModelCtrl = TextEditingController(
+      text: existing?.modelRouting['crop'] ?? '',
+    );
+    final gradeModelCtrl = TextEditingController(
+      text: existing?.modelRouting['grade'] ?? '',
+    );
+    final cardModelCtrl = TextEditingController(
+      text: existing?.modelRouting['flashcard'] ?? '',
+    );
+
+    String protocol = existing?.protocol ?? 'openai';
+    bool isDefault = existing?.isDefault ?? true;
+    bool isShared = existing?.isShared ?? false;
+    List<String> fetchedModels = List<String>.from(
+      existing?.availableModels ?? const [],
+    );
+    bool probing = false;
+    bool? probeOk;
+    String? probeMessage;
+    bool saving = false;
     final isAdmin = ref.read(authProvider).user?.isAdmin == true;
 
     void applyPreset(String preset) {
-      if (preset == 'gemini') {
+      probeOk = null;
+      probeMessage = null;
+      fetchedModels = [];
+      cropModelCtrl.clear();
+      gradeModelCtrl.clear();
+      cardModelCtrl.clear();
+      if (preset == 'deepseek') {
+        protocol = 'openai';
+        nameCtrl.text = 'DeepSeek 官方';
+        baseUrlCtrl.text = 'https://api.deepseek.com';
+      } else if (preset == 'gemini') {
         protocol = 'gemini';
         nameCtrl.text = 'Google Gemini 官方';
         baseUrlCtrl.text = 'https://generativelanguage.googleapis.com';
-        cropModelCtrl.text = 'gemini-2.5-flash';
-        gradeModelCtrl.text = 'gemini-2.5-pro';
-        cardModelCtrl.text = 'gemini-2.5-flash';
       } else if (preset == 'openai') {
         protocol = 'openai';
-        nameCtrl.text = 'OpenAI 兼容网关';
+        nameCtrl.text = 'OpenAI 兼容中转';
         baseUrlCtrl.text = 'https://api.openai.com/v1';
-        cropModelCtrl.text = 'gpt-4o-mini';
-        gradeModelCtrl.text = 'gpt-4o';
-        cardModelCtrl.text = 'gpt-4o-mini';
+      } else if (preset == 'siliconflow') {
+        protocol = 'openai';
+        nameCtrl.text = '硅基流动 SiliconFlow';
+        baseUrlCtrl.text = 'https://api.siliconflow.cn/v1';
+      } else if (preset == 'dashscope') {
+        protocol = 'openai';
+        nameCtrl.text = '阿里云百炼 (Qwen)';
+        baseUrlCtrl.text = 'https://dashscope.aliyuncs.com/compatible-mode/v1';
       } else if (preset == 'openrouter') {
         protocol = 'openai';
-        nameCtrl.text = 'OpenRouter 多模型';
+        nameCtrl.text = 'OpenRouter';
         baseUrlCtrl.text = 'https://openrouter.ai/api/v1';
-        cropModelCtrl.text = 'google/gemini-2.5-flash';
-        gradeModelCtrl.text = 'google/gemini-2.5-pro';
-        cardModelCtrl.text = 'google/gemini-2.5-flash';
       }
+    }
+
+    Future<void> runProbe(void Function(void Function()) setLocal) async {
+      final url = baseUrlCtrl.text.trim();
+      final key = keyCtrl.text.trim();
+      if (url.isEmpty) {
+        setLocal(() {
+          probeOk = false;
+          probeMessage = '请先填写 API Base URL';
+        });
+        return;
+      }
+      if (!isEditing && key.isEmpty) {
+        setLocal(() {
+          probeOk = false;
+          probeMessage = '请先填写 API Key';
+        });
+        return;
+      }
+      setLocal(() {
+        probing = true;
+        probeMessage = '正在测试连通性并拉取可用模型列表…';
+        probeOk = null;
+      });
+      final res = await ref.read(aiProvidersProvider.notifier).probeProvider(
+            protocol: protocol,
+            baseUrl: url,
+            apiKey: key,
+            providerId: existing?.id,
+          );
+      setLocal(() {
+        probing = false;
+        probeOk = res.ok;
+        probeMessage = res.message;
+        if (res.ok && res.models.isNotEmpty) {
+          fetchedModels = res.models;
+          final first = res.models.first;
+          if (cropModelCtrl.text.trim().isEmpty ||
+              !res.models.contains(cropModelCtrl.text.trim())) {
+            cropModelCtrl.text = first;
+          }
+          if (gradeModelCtrl.text.trim().isEmpty ||
+              !res.models.contains(gradeModelCtrl.text.trim())) {
+            gradeModelCtrl.text =
+                res.models.length > 1 ? res.models.last : first;
+          }
+          if (cardModelCtrl.text.trim().isEmpty ||
+              !res.models.contains(cardModelCtrl.text.trim())) {
+            cardModelCtrl.text = first;
+          }
+        }
+      });
+    }
+
+    Widget buildModelField({
+      required String label,
+      required TextEditingController ctrl,
+      required void Function(void Function()) setLocal,
+    }) {
+      if (fetchedModels.isEmpty) {
+        return TextField(
+          controller: ctrl,
+          decoration: InputDecoration(
+            labelText: label,
+            hintText: '可留空，先拉取模型列表或稍后在判卷页选择',
+            isDense: true,
+          ),
+        );
+      }
+      final current = ctrl.text.trim();
+      final options = <String>[
+        if (current.isNotEmpty && !fetchedModels.contains(current)) current,
+        ...fetchedModels,
+      ];
+      final selectedVal =
+          options.contains(current) ? current : options.first;
+      return DropdownButtonFormField<String>(
+        initialValue: selectedVal,
+        isExpanded: true,
+        decoration: InputDecoration(
+          labelText: label,
+          isDense: true,
+        ),
+        items: [
+          for (final m in options)
+            DropdownMenuItem(
+              value: m,
+              child: Text(m, overflow: TextOverflow.ellipsis),
+            ),
+        ],
+        onChanged: (v) {
+          if (v != null) {
+            setLocal(() => ctrl.text = v);
+          }
+        },
+      );
     }
 
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          title: const Text('添加 BYOK AI 模型接口'),
-          content: SizedBox(
-            width: 520,
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      ActionChip(
-                        label: const Text('Gemini 官方模板'),
-                        onPressed: () => setLocal(() => applyPreset('gemini')),
+        builder: (ctx, setLocal) {
+          final scheme = Theme.of(ctx).colorScheme;
+          return AlertDialog(
+            title: Text(isEditing ? '编辑 AI 模型接口' : '添加 BYOK AI 模型接口'),
+            content: SizedBox(
+              width: 540,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (!isEditing) ...[
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          ActionChip(
+                            label: const Text('DeepSeek'),
+                            onPressed: () =>
+                                setLocal(() => applyPreset('deepseek')),
+                          ),
+                          ActionChip(
+                            label: const Text('Gemini 官方'),
+                            onPressed: () =>
+                                setLocal(() => applyPreset('gemini')),
+                          ),
+                          ActionChip(
+                            label: const Text('OpenAI / 中转'),
+                            onPressed: () =>
+                                setLocal(() => applyPreset('openai')),
+                          ),
+                          ActionChip(
+                            label: const Text('硅基流动'),
+                            onPressed: () =>
+                                setLocal(() => applyPreset('siliconflow')),
+                          ),
+                          ActionChip(
+                            label: const Text('阿里云百炼'),
+                            onPressed: () =>
+                                setLocal(() => applyPreset('dashscope')),
+                          ),
+                          ActionChip(
+                            label: const Text('OpenRouter'),
+                            onPressed: () =>
+                                setLocal(() => applyPreset('openrouter')),
+                          ),
+                        ],
                       ),
-                      ActionChip(
-                        label: const Text('OpenAI / 兼容中转'),
-                        onPressed: () => setLocal(() => applyPreset('openai')),
+                      const SizedBox(height: 12),
+                    ],
+                    Text(
+                      '第 1 步：填写接口地址与密钥，先测试连通并拉取模型',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: scheme.primary,
                       ),
-                      ActionChip(
-                        label: const Text('OpenRouter 模板'),
-                        onPressed: () =>
-                            setLocal(() => applyPreset('openrouter')),
+                    ),
+                    const SizedBox(height: 8),
+                    TextField(
+                      controller: nameCtrl,
+                      decoration: const InputDecoration(
+                        labelText: '配置名称',
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    SegmentedButton<String>(
+                      segments: const [
+                        ButtonSegment(
+                          value: 'openai',
+                          label: Text('OpenAI 兼容接口'),
+                        ),
+                        ButtonSegment(
+                          value: 'gemini',
+                          label: Text('Gemini 原生'),
+                        ),
+                      ],
+                      selected: {protocol},
+                      onSelectionChanged: (s) => setLocal(() {
+                        final next = s.first;
+                        if (next == protocol) return;
+                        protocol = next;
+                        probeOk = null;
+                        probeMessage = null;
+                        if (next == 'gemini' &&
+                            baseUrlCtrl.text.contains('api.openai.com')) {
+                          baseUrlCtrl.text =
+                              'https://generativelanguage.googleapis.com';
+                        } else if (next == 'openai' &&
+                            baseUrlCtrl.text
+                                .contains('generativelanguage.googleapis.com')) {
+                          baseUrlCtrl.text = 'https://api.openai.com/v1';
+                        }
+                      }),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: baseUrlCtrl,
+                      decoration: InputDecoration(
+                        labelText: 'API Base URL',
+                        hintText: protocol == 'gemini'
+                            ? 'https://generativelanguage.googleapis.com'
+                            : 'https://api.deepseek.com（带或不带 /v1 均可）',
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: keyCtrl,
+                      obscureText: true,
+                      decoration: InputDecoration(
+                        labelText: isEditing
+                            ? '新 API Key（留空保持原密钥 ${existing.apiKeyHint}）'
+                            : 'API Key（服务端 AES-256-GCM 加密存储）',
+                        isDense: true,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    FilledButton.tonalIcon(
+                      onPressed: probing ? null : () => runProbe(setLocal),
+                      icon: probing
+                          ? const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.radar_rounded, size: 18),
+                      label: Text(
+                        probing ? '正在连通测试并拉取模型…' : '测试连通性并拉取模型列表',
+                      ),
+                    ),
+                    if (probeMessage != null) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: probeOk == true
+                              ? scheme.primaryContainer.withValues(alpha: 0.55)
+                              : probeOk == false
+                                  ? scheme.errorContainer
+                                  : scheme.surfaceContainerHighest,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          probeMessage!,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: probeOk == false
+                                ? scheme.onErrorContainer
+                                : scheme.onSurface,
+                            height: 1.4,
+                          ),
+                        ),
                       ),
                     ],
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: nameCtrl,
-                    decoration: const InputDecoration(labelText: '配置名称'),
-                  ),
-                  const SizedBox(height: 10),
-                  SegmentedButton<String>(
-                    segments: const [
-                      ButtonSegment(value: 'gemini', label: Text('Gemini 原生')),
-                      ButtonSegment(
-                        value: 'openai',
-                        label: Text('OpenAI 兼容接口'),
-                      ),
-                    ],
-                    selected: {protocol},
-                    onSelectionChanged: (s) =>
-                        setLocal(() => protocol = s.first),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: baseUrlCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'API Base URL',
-                      hintText: 'https://api.openai.com/v1',
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            fetchedModels.isEmpty
+                                ? '第 2 步：默认模型（可留空，保存后在判卷页随时选）'
+                                : '第 2 步：从已拉取的 ${fetchedModels.length} 个模型中选择',
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: scheme.primary,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: keyCtrl,
-                    obscureText: true,
-                    decoration: const InputDecoration(
-                      labelText: 'API Key（服务端 AES-256-GCM 加密存储）',
+                    const SizedBox(height: 8),
+                    buildModelField(
+                      label: '手写分步判卷模型 (grade)',
+                      ctrl: gradeModelCtrl,
+                      setLocal: setLocal,
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    '按任务分流模型（轻重分离，节省 Token 成本）',
-                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: cropModelCtrl,
-                    decoration: const InputDecoration(
-                      labelText: '智能切题模型 (crop)',
-                      isDense: true,
+                    const SizedBox(height: 8),
+                    buildModelField(
+                      label: '智能切题模型 (crop)',
+                      ctrl: cropModelCtrl,
+                      setLocal: setLocal,
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: gradeModelCtrl,
-                    decoration: const InputDecoration(
-                      labelText: '手写分步判卷模型 (grade，建议多模态强推理模型)',
-                      isDense: true,
+                    const SizedBox(height: 8),
+                    buildModelField(
+                      label: '闪卡提炼模型 (flashcard)',
+                      ctrl: cardModelCtrl,
+                      setLocal: setLocal,
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: cardModelCtrl,
-                    decoration: const InputDecoration(
-                      labelText: '闪卡提炼模型 (flashcard)',
-                      isDense: true,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('设为默认模型配置'),
-                    value: isDefault,
-                    onChanged: (v) => setLocal(() => isDefault = v),
-                  ),
-                  if (isAdmin)
+                    const SizedBox(height: 8),
                     SwitchListTile(
+                      dense: true,
                       contentPadding: EdgeInsets.zero,
-                      title: const Text('向小圈子成员共享此接口'),
-                      subtitle: const Text('开启后，未填自己 Key 的好友也可使用'),
-                      value: isShared,
-                      onChanged: (v) => setLocal(() => isShared = v),
+                      title: const Text('设为默认模型接口'),
+                      value: isDefault,
+                      onChanged: (v) => setLocal(() => isDefault = v),
                     ),
-                ],
+                    if (isAdmin)
+                      SwitchListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: const Text('向小圈子成员共享此接口'),
+                        subtitle: const Text('开启后，未填自己 Key 的好友也可使用'),
+                        value: isShared,
+                        onChanged: (v) => setLocal(() => isShared = v),
+                      ),
+                  ],
+                ),
               ),
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(),
-              child: const Text('取消'),
-            ),
-            FilledButton(
-              onPressed: () async {
-                if (nameCtrl.text.trim().isEmpty ||
-                    baseUrlCtrl.text.trim().isEmpty ||
-                    keyCtrl.text.trim().isEmpty) {
-                  return;
-                }
-                final ok =
-                    await ref.read(aiProvidersProvider.notifier).addProvider(
-                          name: nameCtrl.text.trim(),
-                          protocol: protocol,
-                          baseUrl: baseUrlCtrl.text.trim(),
-                          apiKey: keyCtrl.text.trim(),
-                          modelRouting: {
-                            'crop': cropModelCtrl.text.trim(),
-                            'grade': gradeModelCtrl.text.trim(),
-                            'flashcard': cardModelCtrl.text.trim(),
-                          },
-                          isDefault: isDefault,
-                          isShared: isShared,
-                        );
-                if (ok && ctx.mounted) Navigator.of(ctx).pop();
-              },
-              child: const Text('加密保存'),
-            ),
-          ],
-        ),
+            actions: [
+              TextButton(
+                onPressed: saving ? null : () => Navigator.of(ctx).pop(),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: saving
+                    ? null
+                    : () async {
+                        if (nameCtrl.text.trim().isEmpty ||
+                            baseUrlCtrl.text.trim().isEmpty ||
+                            (!isEditing && keyCtrl.text.trim().isEmpty)) {
+                          setLocal(() {
+                            probeOk = false;
+                            probeMessage = '请填写配置名称、API Base URL 与 API Key';
+                          });
+                          return;
+                        }
+                        setLocal(() => saving = true);
+                        final routing = {
+                          'crop': cropModelCtrl.text.trim(),
+                          'grade': gradeModelCtrl.text.trim(),
+                          'flashcard': cardModelCtrl.text.trim(),
+                        };
+                        final notifier =
+                            ref.read(aiProvidersProvider.notifier);
+                        final ok = isEditing
+                            ? await notifier.updateProvider(
+                                existing.id,
+                                name: nameCtrl.text.trim(),
+                                protocol: protocol,
+                                baseUrl: baseUrlCtrl.text.trim(),
+                                apiKey: keyCtrl.text.trim(),
+                                modelRouting: routing,
+                                availableModels: fetchedModels,
+                                isDefault: isDefault,
+                                isShared: isShared,
+                              )
+                            : await notifier.addProvider(
+                                name: nameCtrl.text.trim(),
+                                protocol: protocol,
+                                baseUrl: baseUrlCtrl.text.trim(),
+                                apiKey: keyCtrl.text.trim(),
+                                modelRouting: routing,
+                                availableModels: fetchedModels,
+                                isDefault: isDefault,
+                                isShared: isShared,
+                              );
+                        if (ok && ctx.mounted) {
+                          Navigator.of(ctx).pop();
+                        } else if (ctx.mounted) {
+                          setLocal(() => saving = false);
+                        }
+                      },
+                child: Text(isEditing ? '保存修改' : '加密保存'),
+              ),
+            ],
+          );
+        },
       ),
     );
 
@@ -226,7 +478,7 @@ class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
           title: const Text('AI 模型与接口（BYOK）'),
           actions: [
             FilledButton.tonalIcon(
-              onPressed: isPreview ? null : _showAddProviderDialog,
+              onPressed: isPreview ? null : () => _showProviderDialog(),
               icon: const Icon(Icons.add_rounded, size: 18),
               label: const Text('添加接口'),
             ),
@@ -255,7 +507,7 @@ class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
                       const SizedBox(width: 12),
                       Expanded(
                         child: Text(
-                          '拾遗采用 BYOK（自带密钥）模式，所有 API Key 均在服务端使用 AES-256-GCM 加密存储，不会明文回传客户端。你可以同时接入 Gemini 官方或任意 OpenAI 兼容网关，并为「切题」「判卷」「转闪卡」分别指定最划算的模型。',
+                          '推荐流程：添加接口后先点击「测试连通性并拉取模型列表」，验证通过后再保存，即可在刷题判卷界面随时切换接口与具体模型。所有 API Key 均经 AES-256-GCM 加密存储。',
                           style: TextStyle(
                             fontSize: 13,
                             color: scheme.onSurfaceVariant,
@@ -298,8 +550,11 @@ class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
                     padding: const EdgeInsets.all(24),
                     child: Column(
                       children: [
-                        Icon(Icons.smart_toy_outlined,
-                            size: 40, color: scheme.primary),
+                        Icon(
+                          Icons.smart_toy_outlined,
+                          size: 40,
+                          color: scheme.primary,
+                        ),
                         const SizedBox(height: 10),
                         const Text(
                           '尚未配置任何 AI 模型接口',
@@ -310,7 +565,7 @@ class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
                         ),
                         const SizedBox(height: 6),
                         Text(
-                          '配置完成后即可在「刷题」模块启用 VLM 智能切题、手写作答分步判卷与追问解答。',
+                          '支持 DeepSeek、Gemini、硅基流动、阿里云百炼及任意 OpenAI 兼容中转站，先测连通自动拉取模型列表。',
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             fontSize: 13,
@@ -319,7 +574,8 @@ class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
                         ),
                         const SizedBox(height: 14),
                         FilledButton.icon(
-                          onPressed: isPreview ? null : _showAddProviderDialog,
+                          onPressed:
+                              isPreview ? null : () => _showProviderDialog(),
                           icon: const Icon(Icons.add_rounded),
                           label: const Text('立即配置 BYOK Key'),
                         ),
@@ -345,24 +601,29 @@ class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
                                 ),
                               ),
                               if (p.isDefault)
-                                Chip(
+                                const Chip(
                                   visualDensity: VisualDensity.compact,
-                                  label: const Text('默认',
-                                      style: TextStyle(fontSize: 11)),
+                                  label: Text(
+                                    '默认',
+                                    style: TextStyle(fontSize: 11),
+                                  ),
                                 ),
                               if (p.isShared) ...[
                                 const SizedBox(width: 6),
-                                Chip(
+                                const Chip(
                                   visualDensity: VisualDensity.compact,
-                                  label: const Text('小圈子共享',
-                                      style: TextStyle(fontSize: 11)),
+                                  label: Text(
+                                    '小圈子共享',
+                                    style: TextStyle(fontSize: 11),
+                                  ),
                                 ),
                               ],
                             ],
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            '协议：${p.protocol.toUpperCase()} · Key：${p.apiKeyHint}',
+                            '协议：${p.protocol.toUpperCase()} · Key：${p.apiKeyHint}'
+                            '${p.availableModels.isNotEmpty ? ' · 已拉取 ${p.availableModels.length} 个模型' : ''}',
                             style: TextStyle(
                               fontSize: 12.5,
                               color: scheme.onSurfaceVariant,
@@ -383,28 +644,31 @@ class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
                               Chip(
                                 visualDensity: VisualDensity.compact,
                                 label: Text(
-                                  '切题: ${p.modelRouting['crop'] ?? '-'}',
+                                  '判卷: ${p.gradeModel}',
                                   style: const TextStyle(fontSize: 11.5),
                                 ),
                               ),
                               Chip(
                                 visualDensity: VisualDensity.compact,
                                 label: Text(
-                                  '判卷: ${p.modelRouting['grade'] ?? '-'}',
+                                  '切题: ${p.cropModel}',
                                   style: const TextStyle(fontSize: 11.5),
                                 ),
                               ),
                               Chip(
                                 visualDensity: VisualDensity.compact,
                                 label: Text(
-                                  '闪卡: ${p.modelRouting['flashcard'] ?? '-'}',
+                                  '闪卡: ${p.flashcardModel}',
                                   style: const TextStyle(fontSize: 11.5),
                                 ),
                               ),
                             ],
                           ),
                           const SizedBox(height: 10),
-                          Row(
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               FilledButton.tonalIcon(
                                 onPressed: (isPreview || state.testingId == p.id)
@@ -417,21 +681,42 @@ class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
                                         width: 14,
                                         height: 14,
                                         child: CircularProgressIndicator(
-                                            strokeWidth: 2),
+                                          strokeWidth: 2,
+                                        ),
                                       )
-                                    : const Icon(Icons.network_check_rounded,
-                                        size: 16),
-                                label: const Text('测试连通性'),
+                                    : const Icon(
+                                        Icons.network_check_rounded,
+                                        size: 16,
+                                      ),
+                                label: const Text('测试并拉取模型'),
                               ),
-                              const Spacer(),
+                              if (p.isOwner && !isPreview)
+                                OutlinedButton.icon(
+                                  onPressed: () =>
+                                      _showProviderDialog(existing: p),
+                                  icon: const Icon(
+                                    Icons.edit_outlined,
+                                    size: 16,
+                                  ),
+                                  label: const Text('编辑'),
+                                ),
+                              if (p.isOwner && !p.isDefault && !isPreview)
+                                TextButton(
+                                  onPressed: () => ref
+                                      .read(aiProvidersProvider.notifier)
+                                      .updateProvider(p.id, isDefault: true),
+                                  child: const Text('设为默认'),
+                                ),
                               if (p.isOwner && !isPreview)
                                 IconButton(
                                   tooltip: '删除配置',
                                   onPressed: () => ref
                                       .read(aiProvidersProvider.notifier)
                                       .deleteProvider(p.id),
-                                  icon: Icon(Icons.delete_outline,
-                                      color: scheme.error),
+                                  icon: Icon(
+                                    Icons.delete_outline,
+                                    color: scheme.error,
+                                  ),
                                 ),
                             ],
                           ),

@@ -9,6 +9,7 @@ class AiProviderModel {
     required this.baseUrl,
     required this.apiKeyHint,
     required this.modelRouting,
+    this.availableModels = const [],
     required this.isDefault,
     required this.isShared,
     required this.isOwner,
@@ -20,12 +21,32 @@ class AiProviderModel {
   final String baseUrl;
   final String apiKeyHint;
   final Map<String, String> modelRouting;
+  final List<String> availableModels;
   final bool isDefault;
   final bool isShared;
   final bool isOwner;
 
+  String get gradeModel =>
+      (modelRouting['grade'] ?? '').trim().isNotEmpty
+          ? modelRouting['grade']!.trim()
+          : (availableModels.isNotEmpty ? availableModels.first : '未选择模型');
+
+  String get cropModel =>
+      (modelRouting['crop'] ?? '').trim().isNotEmpty
+          ? modelRouting['crop']!.trim()
+          : gradeModel;
+
+  String get flashcardModel =>
+      (modelRouting['flashcard'] ?? '').trim().isNotEmpty
+          ? modelRouting['flashcard']!.trim()
+          : gradeModel;
+
   factory AiProviderModel.fromJson(Map<String, dynamic> json) {
     final routing = (json['model_routing'] as Map<String, dynamic>?) ?? const {};
+    final models = (json['available_models'] as List<dynamic>? ?? const [])
+        .map((e) => e.toString().trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
     return AiProviderModel(
       id: json['id'] as String,
       name: json['name'] as String,
@@ -33,6 +54,7 @@ class AiProviderModel {
       baseUrl: json['base_url'] as String? ?? '',
       apiKeyHint: json['api_key_hint'] as String? ?? '***',
       modelRouting: routing.map((k, v) => MapEntry(k, v.toString())),
+      availableModels: models,
       isDefault: json['is_default'] as bool? ?? false,
       isShared: json['is_shared'] as bool? ?? false,
       isOwner: json['is_owner'] as bool? ?? true,

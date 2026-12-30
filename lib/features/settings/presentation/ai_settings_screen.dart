@@ -115,19 +115,26 @@ class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
         probeMessage = res.message;
         if (res.ok && res.models.isNotEmpty) {
           fetchedModels = res.models;
-          final first = res.models.first;
+          final bestVision = pickPreferredVisionModel(
+            res.models,
+            protocol: protocol,
+          );
+          final fallback = bestVision.isNotEmpty ? bestVision : res.models.first;
           if (cropModelCtrl.text.trim().isEmpty ||
-              !res.models.contains(cropModelCtrl.text.trim())) {
-            cropModelCtrl.text = first;
+              !res.models.contains(cropModelCtrl.text.trim()) ||
+              classifyModelVision(cropModelCtrl.text.trim(), protocol: protocol) !=
+                  ModelVisionSupport.vision) {
+            cropModelCtrl.text = fallback;
           }
           if (gradeModelCtrl.text.trim().isEmpty ||
-              !res.models.contains(gradeModelCtrl.text.trim())) {
-            gradeModelCtrl.text =
-                res.models.length > 1 ? res.models.last : first;
+              !res.models.contains(gradeModelCtrl.text.trim()) ||
+              classifyModelVision(gradeModelCtrl.text.trim(), protocol: protocol) !=
+                  ModelVisionSupport.vision) {
+            gradeModelCtrl.text = fallback;
           }
           if (cardModelCtrl.text.trim().isEmpty ||
               !res.models.contains(cardModelCtrl.text.trim())) {
-            cardModelCtrl.text = first;
+            cardModelCtrl.text = fallback;
           }
         }
       });
@@ -149,12 +156,33 @@ class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
         );
       }
       final current = ctrl.text.trim();
+      final sortedFetched = List<String>.from(fetchedModels)
+        ..sort((a, b) {
+          int score(String m) => switch (classifyModelVision(m, protocol: protocol)) {
+                ModelVisionSupport.vision => 0,
+                ModelVisionSupport.unknown => 1,
+                ModelVisionSupport.textOnly => 2,
+                ModelVisionSupport.nonChat => 3,
+              };
+          final s = score(a).compareTo(score(b));
+          return s != 0 ? s : a.compareTo(b);
+        });
       final options = <String>[
-        if (current.isNotEmpty && !fetchedModels.contains(current)) current,
-        ...fetchedModels,
+        if (current.isNotEmpty && !sortedFetched.contains(current)) current,
+        ...sortedFetched.where(
+          (m) =>
+              m == current ||
+              classifyModelVision(m, protocol: protocol) !=
+                  ModelVisionSupport.nonChat,
+        ),
       ];
       final selectedVal =
           options.contains(current) ? current : options.first;
+      String badgeFor(String m) => switch (classifyModelVision(m, protocol: protocol)) {
+            ModelVisionSupport.vision => '👁️ 识图 · $m',
+            ModelVisionSupport.textOnly => '📝 纯文本 · $m',
+            _ => m,
+          };
       return DropdownButtonFormField<String>(
         initialValue: selectedVal,
         isExpanded: true,
@@ -166,7 +194,7 @@ class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
           for (final m in options)
             DropdownMenuItem(
               value: m,
-              child: Text(m, overflow: TextOverflow.ellipsis),
+              child: Text(badgeFor(m), overflow: TextOverflow.ellipsis),
             ),
         ],
         onChanged: (v) {
@@ -532,6 +560,10 @@ class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
                   const SizedBox(height: 12),
                   _SelfTestResultCard(result: state.lastSelfTest!),
                 ],
+                if (state.lastVisionDetect != null) ...[
+                  const SizedBox(height: 12),
+                  _VisionDetectResultCard(result: state.lastVisionDetect!),
+                ],
                 if (state.errorMessage != null) ...[
                   const SizedBox(height: 12),
                   Container(
@@ -719,6 +751,31 @@ class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
                                       : '识图与判卷自测',
                                 ),
                               ),
+                              OutlinedButton.icon(
+                                onPressed: (isPreview ||
+                                        state.detectingVisionId == p.id)
+                                    ? null
+                                    : () => ref
+                                        .read(aiProvidersProvider.notifier)
+                                        .detectVisionModels(p.id),
+                                icon: state.detectingVisionId == p.id
+                                    ? const SizedBox(
+                                        width: 14,
+                                        height: 14,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(
+                                        Icons.visibility_outlined,
+                                        size: 16,
+                                      ),
+                                label: Text(
+                                  state.detectingVisionId == p.id
+                                      ? '自动探测中…'
+                                      : '筛选可用切题模型',
+                                ),
+                              ),
                               if (p.isOwner && !isPreview)
                                 OutlinedButton.icon(
                                   onPressed: () =>
@@ -860,6 +917,72 @@ class _SelfTestResultCard extends StatelessWidget {
                 fontSize: 11.5,
                 color: scheme.onSurfaceVariant,
               ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _VisionDetectResultCard extends StatelessWidget {
+  const _VisionDetectResultCard({required this.result});
+  final DetectVisionModelsResultModel result;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final accent = result.ok ? Colors.green.shade700 : scheme.error;
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: accent.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                result.ok
+                    ? Icons.visibility_rounded
+                    : Icons.visibility_off_outlined,
+                size: 19,
+                color: accent,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  result.ok ? '视觉切题模型自动筛选结果' : '未探测到可用视觉切题模型',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                    color: accent,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(result.message, style: const TextStyle(fontSize: 13, height: 1.45)),
+          if (result.probed.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final item in result.probed)
+                  Chip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(
+                      '${item.visionSupported ? '✅' : '❌'} ${item.model}'
+                      '${item.latencyMs > 0 ? ' (${(item.latencyMs / 1000).toStringAsFixed(1)}s)' : ''}',
+                      style: const TextStyle(fontSize: 11.5),
+                    ),
+                  ),
+              ],
             ),
           ],
         ],

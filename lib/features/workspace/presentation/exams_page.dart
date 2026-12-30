@@ -26,6 +26,7 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
   int _modeIndex = 0; // 0 = 试卷刷题, 1 = 题号速查, 2 = 错题本
   int _answerMode = 0; // 0 = 手写作答批改, 1 = AI 直接解答
   double _splitFraction = 0.48;
+  String? _paperSectionFilter;
   String? _mistakeSubjectFilter;
   String? _mistakeStatusFilter;
 
@@ -35,7 +36,7 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
   final _refAnswerCtrl = TextEditingController();
   final _followupCtrl = TextEditingController();
   final List<(String filename, Uint8List bytes)> _answerPhotos = [];
-  double _maxScore = 10.0;
+  double _maxScore = 0.0; // 0.0 = AI auto-detects printed score & question type
   String? _lastBoundQuestionId;
 
   // NotebookLM-style low-token Notein / Offline lookup state
@@ -290,13 +291,28 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                 currentState.defaultProvider ??
                 providers.first;
             final query = searchCtrl.text.trim().toLowerCase();
-            final filteredModels = active.availableModels
-                .where((m) => query.isEmpty || m.toLowerCase().contains(query))
-                .toList();
+            final filteredModels = active.availableModels.where((m) {
+              if (query.isNotEmpty) return m.toLowerCase().contains(query);
+              return classifyModelVision(m, protocol: active.protocol) !=
+                  ModelVisionSupport.nonChat;
+            }).toList()
+              ..sort((a, b) {
+                int rank(String m) =>
+                    switch (classifyModelVision(m, protocol: active.protocol)) {
+                      ModelVisionSupport.vision => 0,
+                      ModelVisionSupport.unknown => 1,
+                      ModelVisionSupport.textOnly => 2,
+                      ModelVisionSupport.nonChat => 3,
+                    };
+                final r = rank(a).compareTo(rank(b));
+                return r != 0 ? r : a.compareTo(b);
+              });
             final currentModel = targetTask == 'crop'
                 ? active.cropModel
                 : active.gradeModel;
             final isRefreshing = currentState.testingId == active.id;
+            final isDetectingVision =
+                currentState.detectingVisionId == active.id;
 
             Future<void> applyModel(String modelId) async {
               final m = modelId.trim();
@@ -461,32 +477,82 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                     if (!isPreview)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-                        child: OutlinedButton.icon(
-                          onPressed: currentState.selfTestingId == active.id
-                              ? null
-                              : () async {
-                                  setLocal(() => feedbackMsg = '正在执行多模态识图与结构化判卷自测…');
-                                  final res = await ref
-                                      .read(aiProvidersProvider.notifier)
-                                      .selfTestProvider(active.id);
-                                  if (res != null) {
-                                    setLocal(() => feedbackMsg = res.summary);
-                                  }
-                                },
-                          icon: currentState.selfTestingId == active.id
-                              ? const SizedBox(
-                                  width: 14,
-                                  height: 14,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.biotech_outlined, size: 17),
-                          label: Text(
-                            currentState.selfTestingId == active.id
-                                ? '正在自测识图与判卷能力…'
-                                : '一键自测当前模型（识图 + 判卷）',
-                          ),
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            FilledButton.tonalIcon(
+                              onPressed: isDetectingVision
+                                  ? null
+                                  : () async {
+                                      setLocal(
+                                        () => feedbackMsg =
+                                            '正在用测试图探测可用视觉切题模型…',
+                                      );
+                                      final res = await ref
+                                          .read(aiProvidersProvider.notifier)
+                                          .detectVisionModels(
+                                            active.id,
+                                            applyRecommended: true,
+                                          );
+                                      if (res != null) {
+                                        setLocal(
+                                          () => feedbackMsg = res.message,
+                                        );
+                                      }
+                                    },
+                              icon: isDetectingVision
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.visibility_outlined,
+                                      size: 16,
+                                    ),
+                              label: Text(
+                                isDetectingVision ? '探测中…' : '自动筛选切题模型',
+                              ),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: currentState.selfTestingId == active.id
+                                  ? null
+                                  : () async {
+                                      setLocal(
+                                        () => feedbackMsg =
+                                            '正在执行多模态识图与结构化判卷自测…',
+                                      );
+                                      final res = await ref
+                                          .read(aiProvidersProvider.notifier)
+                                          .selfTestProvider(active.id);
+                                      if (res != null) {
+                                        setLocal(
+                                          () => feedbackMsg = res.summary,
+                                        );
+                                      }
+                                    },
+                              icon: currentState.selfTestingId == active.id
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(
+                                      Icons.biotech_outlined,
+                                      size: 16,
+                                    ),
+                              label: Text(
+                                currentState.selfTestingId == active.id
+                                    ? '自测中…'
+                                    : '识图判卷自测',
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     const SizedBox(height: 10),
@@ -513,16 +579,35 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                           itemBuilder: (_, idx) {
                             final m = filteredModels[idx];
                             final selected = m == currentModel;
+                            final vision = classifyModelVision(
+                              m,
+                              protocol: active.protocol,
+                            );
+                            final (capLabel, capColor) = switch (vision) {
+                              ModelVisionSupport.vision => (
+                                  '支持识图/切题',
+                                  Colors.green.shade700,
+                                ),
+                              ModelVisionSupport.textOnly => (
+                                  '仅文本',
+                                  Colors.orange.shade800,
+                                ),
+                              _ => ('待测', scheme.onSurfaceVariant),
+                            };
                             return ListTile(
                               dense: true,
                               leading: Icon(
                                 selected
                                     ? Icons.check_circle_rounded
-                                    : Icons.smart_toy_outlined,
+                                    : (vision == ModelVisionSupport.vision
+                                        ? Icons.visibility_outlined
+                                        : Icons.smart_toy_outlined),
                                 size: 20,
                                 color: selected
                                     ? scheme.primary
-                                    : scheme.onSurfaceVariant,
+                                    : (vision == ModelVisionSupport.vision
+                                        ? Colors.green.shade700
+                                        : scheme.onSurfaceVariant),
                               ),
                               title: Text(
                                 m,
@@ -533,16 +618,40 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                                   color: selected ? scheme.primary : null,
                                 ),
                               ),
-                              trailing: selected
-                                  ? Text(
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 7,
+                                      vertical: 2,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: capColor.withValues(alpha: 0.12),
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: Text(
+                                      capLabel,
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: capColor,
+                                      ),
+                                    ),
+                                  ),
+                                  if (selected) ...[
+                                    const SizedBox(width: 6),
+                                    Text(
                                       '当前',
                                       style: TextStyle(
                                         fontSize: 12,
                                         color: scheme.primary,
                                         fontWeight: FontWeight.w700,
                                       ),
-                                    )
-                                  : null,
+                                    ),
+                                  ],
+                                ],
+                              ),
                               onTap: isPreview ? null : () => applyModel(m),
                             );
                           },
@@ -658,34 +767,32 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
 
     final modeToggle = SegmentedButton<int>(
       showSelectedIcon: false,
-      style: layout.isCompact
-          ? const ButtonStyle(
-              visualDensity: VisualDensity.compact,
-              padding: WidgetStatePropertyAll(
-                EdgeInsets.symmetric(horizontal: 6),
-              ),
-            )
-          : null,
+      style: ButtonStyle(
+        visualDensity: VisualDensity.compact,
+        padding: WidgetStatePropertyAll(
+          EdgeInsets.symmetric(horizontal: layout.isCompact ? 6 : 10),
+        ),
+      ),
       segments: [
         ButtonSegment(
           value: 0,
           icon: layout.isCompact
               ? null
-              : const Icon(Icons.description_outlined, size: 17),
+              : const Icon(Icons.description_outlined, size: 16),
           label: const Text('试卷刷题'),
         ),
         ButtonSegment(
           value: 1,
           icon: layout.isCompact
               ? null
-              : const Icon(Icons.manage_search_rounded, size: 17),
+              : const Icon(Icons.manage_search_rounded, size: 16),
           label: const Text('题号速查'),
         ),
         ButtonSegment(
           value: 2,
           icon: layout.isCompact
               ? null
-              : const Icon(Icons.bookmark_remove_outlined, size: 17),
+              : const Icon(Icons.bookmark_remove_outlined, size: 16),
           label: Text('错题本 (${state.mistakes.length})'),
         ),
       ],
@@ -698,6 +805,71 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
         ? '配置 AI 接口'
         : '${activeAi.name} · ${activeAi.gradeModel}';
 
+    final showPaperDropdown = _modeIndex == 0 && state.papers.isNotEmpty;
+    final selectedPaperId =
+        state.papers.any((p) => p.id == state.activePaper?.id)
+            ? state.activePaper!.id
+            : state.papers.firstOrNull?.id;
+
+    Widget buildPaperDropdown() {
+      return Container(
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: scheme.outlineVariant.withValues(alpha: 0.85),
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(
+              Icons.description_outlined,
+              size: 16,
+              color: scheme.primary,
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<String>(
+                  value: selectedPaperId,
+                  isExpanded: true,
+                  isDense: true,
+                  borderRadius: BorderRadius.circular(14),
+                  icon: Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                  items: [
+                    for (final p in state.papers)
+                      DropdownMenuItem<String>(
+                        value: p.id,
+                        child: Text(
+                          '[${p.displayCode}] ${p.title} · ${p.subject} (${p.questionCount}题)',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                  ],
+                  onChanged: (id) {
+                    if (id != null && id != state.activePaper?.id) {
+                      setState(() => _paperSectionFilter = null);
+                      notifier.openPaper(id);
+                    }
+                  },
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     final topToolbar = Padding(
       padding: EdgeInsets.fromLTRB(
         layout.horizontalPadding,
@@ -705,20 +877,37 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
         layout.horizontalPadding,
         10,
       ),
-      child: layout.isExpandedOrLarger
-          ? Row(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final availW = constraints.maxWidth;
+          // Single-row desktop/Web bar with Paper Dropdown right in the middle!
+          if (availW >= 880) {
+            return Row(
               children: [
                 modeToggle,
-                const Spacer(),
+                const SizedBox(width: 12),
+                if (showPaperDropdown)
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 420),
+                        child: buildPaperDropdown(),
+                      ),
+                    ),
+                  )
+                else
+                  const Spacer(),
+                const SizedBox(width: 12),
                 ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 280),
+                  constraints: const BoxConstraints(maxWidth: 200),
                   child: OutlinedButton.icon(
                     onPressed: _showAiModelPickerSheet,
                     icon: Icon(
                       activeAi == null
                           ? Icons.key_off_outlined
                           : Icons.smart_toy_outlined,
-                      size: 17,
+                      size: 16,
                     ),
                     label: Text(
                       aiButtonLabel,
@@ -727,39 +916,33 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                     ),
                   ),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 8),
                 FilledButton.icon(
                   onPressed: _handleUploadPaper,
-                  icon: const Icon(Icons.upload_file_outlined, size: 17),
+                  icon: const Icon(Icons.upload_file_outlined, size: 16),
                   label: const Text('上传试卷'),
                 ),
               ],
-            )
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+            );
+          }
+
+          if (availW >= 620) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                modeToggle,
-                const SizedBox(height: 10),
                 Row(
                   children: [
-                    Expanded(
-                      flex: 5,
-                      child: FilledButton.icon(
-                        onPressed: _handleUploadPaper,
-                        icon: const Icon(Icons.upload_file_outlined, size: 17),
-                        label: const Text('上传试卷'),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      flex: 5,
+                    modeToggle,
+                    const Spacer(),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 200),
                       child: OutlinedButton.icon(
                         onPressed: _showAiModelPickerSheet,
                         icon: Icon(
                           activeAi == null
                               ? Icons.key_off_outlined
                               : Icons.smart_toy_outlined,
-                          size: 17,
+                          size: 16,
                         ),
                         label: Text(
                           activeAi == null ? '配置 AI' : activeAi.gradeModel,
@@ -768,10 +951,68 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                         ),
                       ),
                     ),
+                    const SizedBox(width: 8),
+                    FilledButton.icon(
+                      onPressed: _handleUploadPaper,
+                      icon: const Icon(Icons.upload_file_outlined, size: 16),
+                      label: const Text('上传试卷'),
+                    ),
                   ],
                 ),
+                if (showPaperDropdown) ...[
+                  const SizedBox(height: 10),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 440),
+                    child: buildPaperDropdown(),
+                  ),
+                ],
               ],
-            ),
+            );
+          }
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              modeToggle,
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    flex: 5,
+                    child: FilledButton.icon(
+                      onPressed: _handleUploadPaper,
+                      icon: const Icon(Icons.upload_file_outlined, size: 17),
+                      label: const Text('上传试卷'),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 5,
+                    child: OutlinedButton.icon(
+                      onPressed: _showAiModelPickerSheet,
+                      icon: Icon(
+                        activeAi == null
+                            ? Icons.key_off_outlined
+                            : Icons.smart_toy_outlined,
+                        size: 17,
+                      ),
+                      label: Text(
+                        activeAi == null ? '配置 AI' : activeAi.gradeModel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (showPaperDropdown) ...[
+                const SizedBox(height: 10),
+                buildPaperDropdown(),
+              ],
+            ],
+          );
+        },
+      ),
     );
 
     return Column(
@@ -916,105 +1157,159 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
     final activePaper = state.activePaper;
     final activeQuestion = state.activeQuestion;
 
-    // Paper & question selector strip
-    final selectorHeader = Padding(
-      padding: EdgeInsets.fromLTRB(
-        layout.horizontalPadding,
-        0,
-        layout.horizontalPadding,
-        8,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
+    final distinctSections = (activePaper?.questions ?? const <ExamQuestionModel>[])
+        .map((q) => q.sectionName.trim())
+        .where((s) => s.isNotEmpty)
+        .toSet()
+        .toList();
+    final effectiveSectionFilter =
+        distinctSections.contains(_paperSectionFilter) ? _paperSectionFilter : null;
+    final visibleQuestions = (activePaper?.questions ?? const <ExamQuestionModel>[])
+        .where(
+          (q) =>
+              effectiveSectionFilter == null ||
+              q.sectionName.trim() == effectiveSectionFilter,
+        )
+        .toList();
+
+    // Left-aligned action buttons + optional sub-paper filter + question chips
+    final selectorHeader = activePaper == null
+        ? const SizedBox.shrink()
+        : Padding(
+            padding: EdgeInsets.fromLTRB(
+              layout.horizontalPadding,
+              0,
+              layout.horizontalPadding,
+              10,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                for (final p in state.papers) ...[
-                  ChoiceChip(
-                    selected: p.id == activePaper?.id,
-                    label: Text(
-                      '[${p.displayCode}] ${p.title} · ${p.subject} (${p.questionCount}题)',
+                Wrap(
+                  alignment: WrapAlignment.start,
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    OutlinedButton.icon(
+                      onPressed: ref.read(authProvider).isPreviewMode
+                          ? null
+                          : () => context.push('/exams/crop/${activePaper.id}'),
+                      icon: const Icon(Icons.crop_rounded, size: 16),
+                      label: Text(
+                        activePaper.status == 'ready' ? '调整切题框' : '去微调切题框',
+                      ),
                     ),
-                    onSelected: (_) => notifier.openPaper(p.id),
+                    OutlinedButton.icon(
+                      onPressed: ref.read(authProvider).isPreviewMode
+                          ? null
+                          : () => _showPaperAnswerKeyDialog(activePaper),
+                      icon: const Icon(Icons.fact_check_outlined, size: 16),
+                      label: Text(
+                        activePaper.answerKeyText.isEmpty
+                            ? '添加整卷参考答案'
+                            : '查看/改参考答案',
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: scheme.error,
+                        side: BorderSide(
+                          color: scheme.error.withValues(alpha: 0.45),
+                        ),
+                      ),
+                      onPressed: ref.read(authProvider).isPreviewMode
+                          ? null
+                          : () => _confirmDeletePaper(activePaper),
+                      icon: const Icon(Icons.delete_outline_rounded, size: 16),
+                      label: const Text('删除试卷'),
+                    ),
+                  ],
+                ),
+                if (distinctSections.length > 1) ...[
+                  const SizedBox(height: 8),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        Text(
+                          '子卷',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        ChoiceChip(
+                          showCheckmark: false,
+                          visualDensity: VisualDensity.compact,
+                          label: Text('全部 (${activePaper.questions.length})'),
+                          selected: effectiveSectionFilter == null,
+                          onSelected: (_) =>
+                              setState(() => _paperSectionFilter = null),
+                        ),
+                        for (final sec in distinctSections) ...[
+                          const SizedBox(width: 6),
+                          ChoiceChip(
+                            showCheckmark: false,
+                            visualDensity: VisualDensity.compact,
+                            label: Text(sec),
+                            selected: effectiveSectionFilter == sec,
+                            onSelected: (_) =>
+                                setState(() => _paperSectionFilter = sec),
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
-                  const SizedBox(width: 8),
+                ],
+                if (visibleQuestions.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    alignment: WrapAlignment.start,
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final q in visibleQuestions)
+                        ChoiceChip(
+                          visualDensity: VisualDensity.compact,
+                          selected: q.id == activeQuestion?.id,
+                          avatar: q.latestVerdict == null
+                              ? null
+                              : Icon(
+                                  switch (q.latestVerdict) {
+                                    'correct' => Icons.check_circle,
+                                    'partial' => Icons.warning_amber_rounded,
+                                    'solved' => Icons.lightbulb_outline_rounded,
+                                    _ => Icons.cancel,
+                                  },
+                                  size: 16,
+                                  color: switch (q.latestVerdict) {
+                                    'correct' => Colors.green,
+                                    'partial' => Colors.orange,
+                                    'solved' => scheme.primary,
+                                    _ => Colors.red,
+                                  },
+                                ),
+                          label: Text(
+                            effectiveSectionFilter == null &&
+                                    q.sectionName.isNotEmpty
+                                ? '${q.sectionName} · 第 ${q.questionNo} 题'
+                                : '第 ${q.questionNo} 题',
+                          ),
+                          onSelected: (_) => notifier.selectQuestion(q.id),
+                        ),
+                    ],
+                  ),
                 ],
               ],
             ),
-          ),
-          if (activePaper != null) ...[
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                OutlinedButton.icon(
-                  onPressed: ref.read(authProvider).isPreviewMode
-                      ? null
-                      : () => context.push('/exams/crop/${activePaper.id}'),
-                  icon: const Icon(Icons.crop_rounded, size: 16),
-                  label: Text(
-                    activePaper.status == 'ready' ? '调整切题框' : '去微调切题框',
-                  ),
-                ),
-                OutlinedButton.icon(
-                  onPressed: ref.read(authProvider).isPreviewMode
-                      ? null
-                      : () => _showPaperAnswerKeyDialog(activePaper),
-                  icon: const Icon(Icons.fact_check_outlined, size: 16),
-                  label: Text(
-                    activePaper.answerKeyText.isEmpty ? '添加整卷参考答案' : '查看/改参考答案',
-                  ),
-                ),
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: scheme.error,
-                    side: BorderSide(
-                      color: scheme.error.withValues(alpha: 0.45),
-                    ),
-                  ),
-                  onPressed: ref.read(authProvider).isPreviewMode
-                      ? null
-                      : () => _confirmDeletePaper(activePaper),
-                  icon: const Icon(Icons.delete_outline_rounded, size: 16),
-                  label: const Text('删除试卷'),
-                ),
-                for (final q in activePaper.questions)
-                  ChoiceChip(
-                    visualDensity: VisualDensity.compact,
-                    selected: q.id == activeQuestion?.id,
-                    avatar: q.latestVerdict == null
-                        ? null
-                        : Icon(
-                            switch (q.latestVerdict) {
-                              'correct' => Icons.check_circle,
-                              'partial' => Icons.warning_amber_rounded,
-                              'solved' => Icons.lightbulb_outline_rounded,
-                              _ => Icons.cancel,
-                            },
-                            size: 16,
-                            color: switch (q.latestVerdict) {
-                              'correct' => Colors.green,
-                              'partial' => Colors.orange,
-                              'solved' => scheme.primary,
-                              _ => Colors.red,
-                            },
-                          ),
-                    label: Text('第 ${q.questionNo} 题'),
-                    onSelected: (_) => notifier.selectQuestion(q.id),
-                  ),
-              ],
-            ),
-          ],
-        ],
-      ),
-    );
+          );
 
     if (activePaper != null && activePaper.questions.isEmpty) {
       return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           selectorHeader,
           Expanded(
@@ -1048,6 +1343,7 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
 
     if (activeQuestion == null) {
       return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           selectorHeader,
           const Expanded(child: Center(child: Text('请选择一道题目开始作答'))),
@@ -1079,6 +1375,7 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
 
     // Android Tablet Landscape & Desktop Web: Draggable Split-Pane!
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         selectorHeader,
         Expanded(
@@ -1152,12 +1449,24 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
               Icon(Icons.crop_free_rounded, size: 19, color: scheme.primary),
               const SizedBox(width: 8),
               Expanded(
-                child: Text(
-                  '原题扫描区 · 第 ${q.questionNo} 题',
-                  style: const TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 15,
-                  ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '原题扫描区 · ${q.sectionName.isNotEmpty ? '${q.sectionName} · ' : ''}第 ${q.questionNo} 题',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 15,
+                      ),
+                    ),
+                    Text(
+                      '${questionTypeLabel(q.questionType)} · ${q.maxScore > 0 ? '满分 ${q.maxScore.toStringAsFixed(0)} 分' : '分值由 AI 自动识别'}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
                 ),
               ),
               ActionChip(
@@ -1320,12 +1629,20 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                     DropdownButton<double>(
                       value: _maxScore,
                       underline: const SizedBox.shrink(),
-                      items: const [
-                        DropdownMenuItem(value: 5.0, child: Text('满分 5')),
-                        DropdownMenuItem(value: 10.0, child: Text('满分 10')),
-                        DropdownMenuItem(value: 12.0, child: Text('满分 12')),
-                        DropdownMenuItem(value: 15.0, child: Text('满分 15')),
-                        DropdownMenuItem(value: 20.0, child: Text('满分 20')),
+                      items: [
+                        DropdownMenuItem(
+                          value: 0.0,
+                          child: Text(
+                            q.maxScore > 0
+                                ? 'AI 识别 (${q.maxScore.toStringAsFixed(0)}分)'
+                                : '分值 AI 自动',
+                          ),
+                        ),
+                        const DropdownMenuItem(value: 5.0, child: Text('指定 5 分')),
+                        const DropdownMenuItem(value: 10.0, child: Text('指定 10 分')),
+                        const DropdownMenuItem(value: 12.0, child: Text('指定 12 分')),
+                        const DropdownMenuItem(value: 15.0, child: Text('指定 15 分')),
+                        const DropdownMenuItem(value: 20.0, child: Text('指定 20 分')),
                       ],
                       onChanged: (v) {
                         if (v != null) setState(() => _maxScore = v);

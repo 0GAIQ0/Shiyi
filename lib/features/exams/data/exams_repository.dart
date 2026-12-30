@@ -195,6 +195,22 @@ class ExamsRepository {
     }
   }
 
+  Future<DetectVisionModelsResultModel> detectVisionModels(
+    String id, {
+    bool applyRecommended = true,
+  }) async {
+    try {
+      final resp = await _api.dio.post<Map<String, dynamic>>(
+        '/ai-providers/$id/detect-vision-models',
+        queryParameters: {'apply_recommended': applyRecommended},
+        options: Options(receiveTimeout: const Duration(seconds: 90)),
+      );
+      return DetectVisionModelsResultModel.fromJson(id, resp.data ?? const {});
+    } catch (e) {
+      throw ShiyiApiClient.mapDioError(e);
+    }
+  }
+
   // ============================ Exam Papers & Crops ============================
 
   Future<List<ExamPaperSummaryModel>> listPapers({String? subject}) async {
@@ -294,11 +310,18 @@ class ExamsRepository {
   }
 
   Future<({bool usedAi, String modelUsed, List<ExamPageModel> pages})>
-      autoCropPaper(String paperId, {String? providerId}) async {
+      autoCropPaper(
+    String paperId, {
+    String? providerId,
+    String? pageId,
+  }) async {
     try {
       final resp = await _api.dio.post<Map<String, dynamic>>(
         '/exams/papers/$paperId/auto-crop',
-        queryParameters: {'provider_id': ?providerId},
+        queryParameters: {
+          'provider_id': ?providerId,
+          'page_id': ?pageId,
+        },
         options: Options(receiveTimeout: const Duration(seconds: 180)),
       );
       final data = resp.data ?? const {};
@@ -391,7 +414,7 @@ class ExamsRepository {
     String answerText = '',
     String referenceAnswer = '',
     String correctedTranscription = '',
-    double maxScore = 10.0,
+    double maxScore = 0.0,
     String? providerId,
     List<(String filename, Uint8List bytes)> answerImages = const [],
   }) async {
@@ -549,7 +572,7 @@ class ExamsRepository {
     String query = '',
     String mode = 'grade',
     bool includeNotes = true,
-    double maxScore = 10.0,
+    double maxScore = 0.0,
     String? providerId,
     List<(String filename, Uint8List bytes)> noteinImages = const [],
   }) async {

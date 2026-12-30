@@ -20,7 +20,9 @@ class AiProvidersState {
     this.loading = false,
     this.testingId,
     this.selfTestingId,
+    this.detectingVisionId,
     this.lastSelfTest,
+    this.lastVisionDetect,
     this.errorMessage,
     this.testResultMessage,
   });
@@ -29,7 +31,9 @@ class AiProvidersState {
   final bool loading;
   final String? testingId;
   final String? selfTestingId;
+  final String? detectingVisionId;
   final AiSelfTestResultModel? lastSelfTest;
+  final DetectVisionModelsResultModel? lastVisionDetect;
   final String? errorMessage;
   final String? testResultMessage;
 
@@ -47,8 +51,12 @@ class AiProvidersState {
     bool clearTesting = false,
     String? selfTestingId,
     bool clearSelfTesting = false,
+    String? detectingVisionId,
+    bool clearDetectingVision = false,
     AiSelfTestResultModel? lastSelfTest,
     bool clearSelfTest = false,
+    DetectVisionModelsResultModel? lastVisionDetect,
+    bool clearVisionDetect = false,
     String? errorMessage,
     bool clearError = false,
     String? testResultMessage,
@@ -60,8 +68,14 @@ class AiProvidersState {
       testingId: clearTesting ? null : (testingId ?? this.testingId),
       selfTestingId:
           clearSelfTesting ? null : (selfTestingId ?? this.selfTestingId),
+      detectingVisionId: clearDetectingVision
+          ? null
+          : (detectingVisionId ?? this.detectingVisionId),
       lastSelfTest:
           clearSelfTest ? null : (lastSelfTest ?? this.lastSelfTest),
+      lastVisionDetect: clearVisionDetect
+          ? null
+          : (lastVisionDetect ?? this.lastVisionDetect),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       testResultMessage:
           clearTestMsg ? null : (testResultMessage ?? this.testResultMessage),
@@ -282,6 +296,42 @@ class AiProvidersNotifier extends Notifier<AiProvidersState> {
       state = state.copyWith(
         clearSelfTesting: true,
         lastSelfTest: fallback,
+      );
+      return fallback;
+    }
+  }
+
+  Future<DetectVisionModelsResultModel?> detectVisionModels(
+    String id, {
+    bool applyRecommended = true,
+  }) async {
+    state = state.copyWith(
+      detectingVisionId: id,
+      clearError: true,
+      clearVisionDetect: true,
+    );
+    try {
+      final res = await _repo.detectVisionModels(
+        id,
+        applyRecommended: applyRecommended,
+      );
+      if (res.ok) {
+        await load();
+      }
+      state = state.copyWith(
+        clearDetectingVision: true,
+        lastVisionDetect: res,
+      );
+      return res;
+    } catch (e) {
+      final fallback = DetectVisionModelsResultModel(
+        providerId: id,
+        ok: false,
+        message: '筛选视觉切题模型失败：$e',
+      );
+      state = state.copyWith(
+        clearDetectingVision: true,
+        lastVisionDetect: fallback,
       );
       return fallback;
     }
@@ -575,7 +625,7 @@ class ExamsNotifier extends Notifier<ExamsState> {
     String answerText = '',
     String referenceAnswer = '',
     String correctedTranscription = '',
-    double maxScore = 10.0,
+    double maxScore = 0.0,
     List<(String filename, Uint8List bytes)> answerImages = const [],
   }) async {
     if (_isPreview) {
@@ -644,7 +694,7 @@ class ExamsNotifier extends Notifier<ExamsState> {
     String query = '',
     String mode = 'grade',
     bool includeNotes = true,
-    double maxScore = 10.0,
+    double maxScore = 0.0,
     List<(String filename, Uint8List bytes)> noteinImages = const [],
   }) async {
     if (_isPreview) {

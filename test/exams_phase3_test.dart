@@ -36,10 +36,12 @@ void main() {
       await tester.tap(find.text('刷题'));
       await tester.pumpAndSettle();
 
-      // Verify split-pane scan + step-by-step AI grading + question code + direct solve switch
+      // Verify paper dropdown in top toolbar + left-aligned actions + auto-score + direct solve
+      expect(find.byType(DropdownButton<String>), findsOneWidget);
       expect(find.textContaining('原题扫描区'), findsOneWidget);
       expect(find.text('#PRE-1'), findsOneWidget);
       expect(find.text('删除试卷'), findsOneWidget);
+      expect(find.textContaining('分值 AI 自动'), findsOneWidget);
       expect(find.textContaining('手写作答与 AI 分步批改'), findsOneWidget);
       expect(find.textContaining('AI 读取到的手写作答'), findsOneWidget);
       expect(find.textContaining('逐步骤推导批注'), findsOneWidget);

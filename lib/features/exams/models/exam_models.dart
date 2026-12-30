@@ -1,5 +1,140 @@
 import 'package:flutter/foundation.dart';
 
+enum ModelVisionSupport { vision, textOnly, nonChat, unknown }
+
+const _kNonChatPatterns = [
+  'embedding',
+  'embed',
+  'rerank',
+  'tts',
+  'whisper',
+  'asr',
+  'paraformer',
+  'cosyvoice',
+  'sambert',
+  'dall-e',
+  'wanx',
+  'flux',
+  'stable-diffusion',
+  'sdxl',
+  'moderation',
+  'bge-',
+  'gte-',
+];
+
+const _kVisionPatterns = [
+  'gemini',
+  '-vl',
+  '_vl',
+  'vl-',
+  'qvq',
+  'omni',
+  'vision',
+  'gpt-4o',
+  'gpt-4.1',
+  'gpt-4.5',
+  'gpt-5',
+  'chatgpt-4o',
+  'claude-3',
+  'claude-sonnet',
+  'claude-opus',
+  'claude-haiku',
+  'glm-4v',
+  'glm-4.5v',
+  'internvl',
+  'pixtral',
+  'llama-3.2-11b',
+  'llama-3.2-90b',
+  'llama-4',
+  'doubao-1-5-vision',
+  'doubao-vision',
+  'step-1v',
+  'minicpm-v',
+  'grok-2-vision',
+  'grok-3',
+  'grok-4',
+  'kimi-vl',
+  'o1',
+  'o3',
+  'o4-mini',
+];
+
+const _kTextOnlyPatterns = [
+  'deepseek-chat',
+  'deepseek-reasoner',
+  'deepseek-r1',
+  'deepseek-v',
+  'qwq',
+  'qwen-turbo',
+  'qwen-plus',
+  'qwen-max',
+  'qwen-long',
+  'qwen2.5-',
+  'qwen3-',
+  'gpt-3.5',
+  'text-davinci',
+];
+
+ModelVisionSupport classifyModelVision(
+  String modelId, {
+  String protocol = 'openai',
+}) {
+  final low = modelId.trim().toLowerCase();
+  if (low.isEmpty) return ModelVisionSupport.unknown;
+  if (_kNonChatPatterns.any(low.contains)) return ModelVisionSupport.nonChat;
+  if (protocol == 'gemini') return ModelVisionSupport.vision;
+  if (_kVisionPatterns.any(low.contains)) return ModelVisionSupport.vision;
+  if (_kTextOnlyPatterns.any(low.contains)) return ModelVisionSupport.textOnly;
+  return ModelVisionSupport.unknown;
+}
+
+String pickPreferredVisionModel(
+  List<String> models, {
+  String protocol = 'openai',
+}) {
+  final clean = models.map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+  if (clean.isEmpty) return '';
+  final vision = clean
+      .where((m) => classifyModelVision(m, protocol: protocol) == ModelVisionSupport.vision)
+      .toList();
+  if (vision.isNotEmpty) {
+    int rank(String m) {
+      final low = m.toLowerCase();
+      if (low.contains('vl-max') || low.contains('2.5-pro') || low == 'gpt-4o') {
+        return 0;
+      }
+      if (low.contains('vl-plus') ||
+          low.contains('2.5-flash') ||
+          low.contains('gpt-4.1') ||
+          low.contains('qvq')) {
+        return 1;
+      }
+      if (low.contains('vl') || low.contains('gemini') || low.contains('omni')) {
+        return 2;
+      }
+      return 3;
+    }
+
+    vision.sort((a, b) {
+      final r = rank(a).compareTo(rank(b));
+      return r != 0 ? r : a.compareTo(b);
+    });
+    return vision.first;
+  }
+  final chat = clean
+      .where((m) => classifyModelVision(m, protocol: protocol) != ModelVisionSupport.nonChat)
+      .toList();
+  return chat.isNotEmpty ? chat.first : clean.first;
+}
+
+String questionTypeLabel(String qtype) => switch (qtype) {
+      'choice' => '选择题',
+      'fill_blank' => '填空题',
+      'proof' => '证明题',
+      'short_answer' => '简答题',
+      _ => '计算题',
+    };
+
 @immutable
 class AiProviderModel {
   const AiProviderModel({
@@ -108,11 +243,79 @@ class AiSelfTestResultModel {
 }
 
 @immutable
+class VisionProbeItemModel {
+  const VisionProbeItemModel({
+    required this.model,
+    required this.visionSupported,
+    this.latencyMs = 0,
+    this.error = '',
+  });
+
+  final String model;
+  final bool visionSupported;
+  final int latencyMs;
+  final String error;
+
+  factory VisionProbeItemModel.fromJson(Map<String, dynamic> json) {
+    return VisionProbeItemModel(
+      model: json['model'] as String? ?? '',
+      visionSupported: json['vision_supported'] as bool? ?? false,
+      latencyMs: (json['latency_ms'] as num?)?.toInt() ?? 0,
+      error: json['error'] as String? ?? '',
+    );
+  }
+}
+
+@immutable
+class DetectVisionModelsResultModel {
+  const DetectVisionModelsResultModel({
+    required this.providerId,
+    required this.ok,
+    this.visionModels = const [],
+    this.recommendedCropModel = '',
+    this.recommendedGradeModel = '',
+    this.probed = const [],
+    this.message = '',
+  });
+
+  final String providerId;
+  final bool ok;
+  final List<String> visionModels;
+  final String recommendedCropModel;
+  final String recommendedGradeModel;
+  final List<VisionProbeItemModel> probed;
+  final String message;
+
+  factory DetectVisionModelsResultModel.fromJson(
+    String providerId,
+    Map<String, dynamic> json,
+  ) {
+    return DetectVisionModelsResultModel(
+      providerId: providerId,
+      ok: json['ok'] as bool? ?? false,
+      visionModels: (json['vision_models'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .where((e) => e.isNotEmpty)
+          .toList(),
+      recommendedCropModel: json['recommended_crop_model'] as String? ?? '',
+      recommendedGradeModel: json['recommended_grade_model'] as String? ?? '',
+      probed: (json['probed'] as List<dynamic>? ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(VisionProbeItemModel.fromJson)
+          .toList(),
+      message: json['message'] as String? ?? '',
+    );
+  }
+}
+
+@immutable
 class DraftCropBoxModel {
   const DraftCropBoxModel({
     required this.id,
+    this.paperSection = '',
     required this.questionNo,
     this.questionType = 'calculation',
+    this.maxScore = 0.0,
     required this.groupKey,
     required this.x1,
     required this.y1,
@@ -122,8 +325,10 @@ class DraftCropBoxModel {
   });
 
   final String id;
+  final String paperSection;
   final String questionNo;
   final String questionType;
+  final double maxScore;
   final String groupKey;
   final int x1;
   final int y1;
@@ -134,8 +339,10 @@ class DraftCropBoxModel {
   factory DraftCropBoxModel.fromJson(Map<String, dynamic> json) {
     return DraftCropBoxModel(
       id: json['id'] as String? ?? '',
+      paperSection: json['paper_section'] as String? ?? '',
       questionNo: json['question_no']?.toString() ?? '1',
       questionType: json['question_type'] as String? ?? 'calculation',
+      maxScore: (json['max_score'] as num?)?.toDouble() ?? 0.0,
       groupKey: json['group_key'] as String? ?? '',
       x1: (json['x1'] as num?)?.toInt() ?? 40,
       y1: (json['y1'] as num?)?.toInt() ?? 40,
@@ -147,8 +354,10 @@ class DraftCropBoxModel {
 
   Map<String, dynamic> toJson() => {
         'id': id,
+        'paper_section': paperSection,
         'question_no': questionNo,
         'question_type': questionType,
+        'max_score': maxScore,
         'group_key': groupKey,
         'x1': x1,
         'y1': y1,
@@ -158,8 +367,10 @@ class DraftCropBoxModel {
       };
 
   DraftCropBoxModel copyWith({
+    String? paperSection,
     String? questionNo,
     String? questionType,
+    double? maxScore,
     String? groupKey,
     int? x1,
     int? y1,
@@ -169,8 +380,10 @@ class DraftCropBoxModel {
   }) {
     return DraftCropBoxModel(
       id: id,
+      paperSection: paperSection ?? this.paperSection,
       questionNo: questionNo ?? this.questionNo,
       questionType: questionType ?? this.questionType,
+      maxScore: maxScore ?? this.maxScore,
       groupKey: groupKey ?? this.groupKey,
       x1: x1 ?? this.x1,
       y1: y1 ?? this.y1,
@@ -428,9 +641,11 @@ class ExamQuestionModel {
     this.questionCode = '',
     this.paperTitle = '',
     this.subject = '',
+    this.sectionName = '',
     required this.questionNo,
     this.sortOrder = 0,
     this.questionType = 'calculation',
+    this.maxScore = 0.0,
     this.croppedImageUrls = const [],
     this.ocrMarkdown = '',
     this.referenceAnswer = '',
@@ -450,9 +665,11 @@ class ExamQuestionModel {
   final String questionCode;
   final String paperTitle;
   final String subject;
+  final String sectionName;
   final String questionNo;
   final int sortOrder;
   final String questionType;
+  final double maxScore;
   final List<String> croppedImageUrls;
   final String ocrMarkdown;
   final String referenceAnswer;
@@ -480,9 +697,11 @@ class ExamQuestionModel {
       questionCode: json['question_code'] as String? ?? '',
       paperTitle: json['paper_title'] as String? ?? '',
       subject: json['subject'] as String? ?? '',
+      sectionName: json['section_name'] as String? ?? '',
       questionNo: json['question_no'] as String? ?? '1',
       sortOrder: (json['sort_order'] as num?)?.toInt() ?? 0,
       questionType: json['question_type'] as String? ?? 'calculation',
+      maxScore: (json['max_score'] as num?)?.toDouble() ?? 0.0,
       croppedImageUrls: (json['cropped_image_urls'] as List<dynamic>? ?? const [])
           .map((e) => e.toString())
           .toList(),
@@ -569,7 +788,10 @@ class QuestionCatalogItemModel {
     required this.paperCode,
     required this.paperTitle,
     required this.subject,
+    this.sectionName = '',
     required this.questionNo,
+    this.questionType = 'calculation',
+    this.maxScore = 0.0,
     this.ocrSnippet = '',
     this.hasReferenceAnswer = false,
   });
@@ -580,7 +802,10 @@ class QuestionCatalogItemModel {
   final String paperCode;
   final String paperTitle;
   final String subject;
+  final String sectionName;
   final String questionNo;
+  final String questionType;
+  final double maxScore;
   final String ocrSnippet;
   final bool hasReferenceAnswer;
 
@@ -592,7 +817,10 @@ class QuestionCatalogItemModel {
       paperCode: json['paper_code'] as String? ?? '',
       paperTitle: json['paper_title'] as String? ?? '',
       subject: json['subject'] as String? ?? '综合',
+      sectionName: json['section_name'] as String? ?? '',
       questionNo: json['question_no'] as String? ?? '1',
+      questionType: json['question_type'] as String? ?? 'calculation',
+      maxScore: (json['max_score'] as num?)?.toDouble() ?? 0.0,
       ocrSnippet: json['ocr_snippet'] as String? ?? '',
       hasReferenceAnswer: json['has_reference_answer'] as bool? ?? false,
     );

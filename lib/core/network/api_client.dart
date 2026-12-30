@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 
 import 'token_storage.dart';
 
@@ -22,7 +23,12 @@ class ShiyiApiClient {
     this.onSessionExpired,
   }) : dio = Dio(
           BaseOptions(
-            connectTimeout: const Duration(seconds: 12),
+            // On Flutter Web (XMLHttpRequest), dio_web_adapter's connectTimeoutTimer
+            // aborts body-less POST/GET requests if response headers aren't received
+            // within connectTimeout — which prematurely kills slow AI endpoints!
+            // Leaving connectTimeout null on Web lets xhr.timeout strictly follow
+            // each request's receiveTimeout (30s default, 90-240s for AI/uploads).
+            connectTimeout: kIsWeb ? null : const Duration(seconds: 15),
             receiveTimeout: const Duration(seconds: 30),
             headers: const {'Accept': 'application/json'},
           ),
@@ -97,7 +103,7 @@ class ShiyiApiClient {
       final refreshDio = Dio(
         BaseOptions(
           baseUrl: '$baseUrl/api/v1',
-          connectTimeout: const Duration(seconds: 10),
+          connectTimeout: kIsWeb ? null : const Duration(seconds: 10),
           receiveTimeout: const Duration(seconds: 15),
         ),
       );
@@ -147,9 +153,12 @@ class ShiyiApiClient {
       }
       switch (err.type) {
         case DioExceptionType.connectionTimeout:
-        case DioExceptionType.receiveTimeout:
         case DioExceptionType.sendTimeout:
           return const ApiException('连接服务器超时，请检查网络或服务器地址');
+        case DioExceptionType.receiveTimeout:
+          return const ApiException(
+            '服务器处理超时（可能是所选 AI 模型响应较慢或文件较大），请稍后重试或切换更快的模型',
+          );
         case DioExceptionType.connectionError:
           return const ApiException('无法连接到服务器，请确认服务器地址与 HTTPS 反代配置');
         default:

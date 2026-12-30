@@ -100,16 +100,33 @@ String pickPreferredVisionModel(
   if (vision.isNotEmpty) {
     int rank(String m) {
       final low = m.toLowerCase();
-      if (low.contains('vl-max') || low.contains('2.5-pro') || low == 'gpt-4o') {
+      if (low.contains('qvq') ||
+          low.contains('omni') ||
+          low.contains('thinking') ||
+          low.contains('-ocr') ||
+          low.contains('_ocr') ||
+          low.contains('o1') ||
+          low.contains('o3')) {
+        return 4;
+      }
+      if (low.contains('qwen-vl-max') ||
+          low.contains('qwen3-vl-plus') ||
+          low.contains('qwen3-vl-max') ||
+          low.contains('qwen2.5-vl-72b') ||
+          low.contains('2.5-pro') ||
+          low.contains('2.5-flash') ||
+          low == 'gpt-4o' ||
+          low.contains('gpt-4.1')) {
         return 0;
       }
-      if (low.contains('vl-plus') ||
-          low.contains('2.5-flash') ||
-          low.contains('gpt-4.1') ||
-          low.contains('qvq')) {
+      if (low.contains('vl-max') ||
+          low.contains('vl-plus') ||
+          low.contains('qwen2.5-vl') ||
+          low.contains('qwen3-vl') ||
+          low.contains('2.0-flash')) {
         return 1;
       }
-      if (low.contains('vl') || low.contains('gemini') || low.contains('omni')) {
+      if (low.contains('vl') || low.contains('gemini') || low.contains('vision')) {
         return 2;
       }
       return 3;

@@ -187,7 +187,7 @@ class ExamsRepository {
     try {
       final resp = await _api.dio.post<Map<String, dynamic>>(
         '/ai-providers/$id/self-test',
-        options: Options(receiveTimeout: const Duration(seconds: 90)),
+        options: Options(receiveTimeout: const Duration(seconds: 120)),
       );
       return AiSelfTestResultModel.fromJson(id, resp.data ?? const {});
     } catch (e) {

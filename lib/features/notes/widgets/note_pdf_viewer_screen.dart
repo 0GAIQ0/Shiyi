@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:material_ui/material_ui.dart';
 
 /// Cross-platform in-app PDF reader powered by Shiyi's server-side PyMuPDF
@@ -25,7 +26,7 @@ class NotePdfViewerScreen extends StatefulWidget {
 class _NotePdfViewerScreenState extends State<NotePdfViewerScreen> {
   final Dio _dio = Dio(
     BaseOptions(
-      connectTimeout: const Duration(seconds: 15),
+      connectTimeout: kIsWeb ? null : const Duration(seconds: 15),
       receiveTimeout: const Duration(seconds: 30),
     ),
   );

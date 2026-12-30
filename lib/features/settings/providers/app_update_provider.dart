@@ -1,4 +1,5 @@
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -12,8 +13,8 @@ const String kShiyiLatestReleaseApi =
     'https://api.github.com/repos/$kShiyiRepoOwner/$kShiyiRepoName/releases/latest';
 
 // Must stay synced with pubspec.yaml version
-const String kShiyiBuildVersionName = '0.1.8';
-const int kShiyiBuildVersionCode = 9;
+const String kShiyiBuildVersionName = '0.1.9';
+const int kShiyiBuildVersionCode = 10;
 
 /// Compares two semantic version strings such as "v0.1.3" and "0.1.2".
 /// Returns > 0 if [latest] is newer than [current], 0 if equal, < 0 if older.
@@ -171,7 +172,7 @@ class AppUpdateNotifier extends Notifier<AppUpdateState> {
 
   final Dio _dio = Dio(
     BaseOptions(
-      connectTimeout: const Duration(seconds: 15),
+      connectTimeout: kIsWeb ? null : const Duration(seconds: 15),
       receiveTimeout: const Duration(seconds: 25),
       headers: const {
         'Accept': 'application/vnd.github+json',

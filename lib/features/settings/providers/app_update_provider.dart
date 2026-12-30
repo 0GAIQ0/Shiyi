@@ -13,8 +13,8 @@ const String kShiyiLatestReleaseApi =
     'https://api.github.com/repos/$kShiyiRepoOwner/$kShiyiRepoName/releases/latest';
 
 // Must stay synced with pubspec.yaml version
-const String kShiyiBuildVersionName = '0.1.9';
-const int kShiyiBuildVersionCode = 10;
+const String kShiyiBuildVersionName = '0.1.10';
+const int kShiyiBuildVersionCode = 11;
 
 /// Compares two semantic version strings such as "v0.1.3" and "0.1.2".
 /// Returns > 0 if [latest] is newer than [current], 0 if equal, < 0 if older.

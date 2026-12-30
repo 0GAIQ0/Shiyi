@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -41,6 +43,7 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
 
   // NotebookLM-style low-token Notein / Offline lookup state
   final _lookupQueryCtrl = TextEditingController();
+  final _questionStripCtrl = ScrollController();
   final List<(String filename, Uint8List bytes)> _lookupPhotos = [];
   String _lookupMode = 'grade'; // grade | solve
   bool _lookupIncludeNotes = true;
@@ -52,7 +55,390 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
     _refAnswerCtrl.dispose();
     _followupCtrl.dispose();
     _lookupQueryCtrl.dispose();
+    _questionStripCtrl.dispose();
     super.dispose();
+  }
+
+  void _scrollStripNearIndex(int index, int total) {
+    if (!_questionStripCtrl.hasClients || total <= 1 || index < 0) return;
+    final maxExtent = _questionStripCtrl.position.maxScrollExtent;
+    if (maxExtent <= 0) return;
+    final target = ((index / (total - 1)) * maxExtent).clamp(0.0, maxExtent);
+    _questionStripCtrl.animateTo(
+      target,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  Future<void> _showQuestionDirectorySheet({
+    required ExamPaperDetailModel paper,
+    required List<String> distinctSections,
+    required String? activeQuestionId,
+    required bool isCompact,
+  }) async {
+    final notifier = ref.read(examsProvider.notifier);
+    final searchCtrl = TextEditingController();
+    String? sectionFilter =
+        distinctSections.contains(_paperSectionFilter) ? _paperSectionFilter : null;
+    String statusFilter = 'all'; // all | todo | correct | wrong | solved
+
+    Widget buildBody(BuildContext ctx, void Function(void Function()) setLocal) {
+      final scheme = Theme.of(ctx).colorScheme;
+      final q = searchCtrl.text.trim().toLowerCase();
+      final allQs = paper.questions;
+      final correctCnt =
+          allQs.where((e) => e.latestVerdict == 'correct').length;
+      final wrongCnt = allQs
+          .where((e) => e.latestVerdict == 'wrong' || e.latestVerdict == 'partial')
+          .length;
+      final solvedCnt = allQs.where((e) => e.latestVerdict == 'solved').length;
+
+      final filtered = allQs.where((item) {
+        if (sectionFilter != null && item.sectionName.trim() != sectionFilter) {
+          return false;
+        }
+        switch (statusFilter) {
+          case 'todo':
+            if (item.latestVerdict != null) return false;
+          case 'correct':
+            if (item.latestVerdict != 'correct') return false;
+          case 'wrong':
+            if (item.latestVerdict != 'wrong' && item.latestVerdict != 'partial') {
+              return false;
+            }
+          case 'solved':
+            if (item.latestVerdict != 'solved') return false;
+        }
+        if (q.isNotEmpty) {
+          final hay =
+              '${item.sectionName} ${item.questionNo} #${item.displayCode} ${item.questionTypeLabel}'
+                  .toLowerCase();
+          if (!hay.contains(q)) return false;
+        }
+        return true;
+      }).toList();
+
+      // Group filtered questions by section while preserving paper order
+      final grouped = <String, List<ExamQuestionModel>>{};
+      for (final item in filtered) {
+        final key = item.sectionName.trim().isEmpty
+            ? '本卷题目'
+            : item.sectionName.trim();
+        (grouped[key] ??= []).add(item);
+      }
+
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 14, 12, 6),
+            child: Row(
+              children: [
+                Icon(Icons.grid_view_rounded, size: 20, color: scheme.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '答题卡 · ${paper.title}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      Text(
+                        '共 ${allQs.length} 题 · 对 $correctCnt · 错/待补 $wrongCnt · AI已解 $solvedCnt',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: '关闭',
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+            child: TextField(
+              controller: searchCtrl,
+              onChanged: (_) => setLocal(() {}),
+              decoration: InputDecoration(
+                prefixIcon: const Icon(Icons.search_rounded, size: 19),
+                hintText: '搜索题号、子卷名、题型或编号（如 一.1 / #84C）…',
+                isDense: true,
+                suffixIcon: searchCtrl.text.isEmpty
+                    ? null
+                    : IconButton(
+                        icon: const Icon(Icons.clear_rounded, size: 18),
+                        onPressed: () {
+                          searchCtrl.clear();
+                          setLocal(() {});
+                        },
+                      ),
+              ),
+            ),
+          ),
+          if (distinctSections.length > 1)
+            SizedBox(
+              height: 38,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                children: [
+                  ChoiceChip(
+                    showCheckmark: false,
+                    visualDensity: VisualDensity.compact,
+                    label: Text('全部子卷 (${allQs.length})'),
+                    selected: sectionFilter == null,
+                    onSelected: (_) {
+                      setLocal(() => sectionFilter = null);
+                      setState(() => _paperSectionFilter = null);
+                    },
+                  ),
+                  for (final sec in distinctSections) ...[
+                    const SizedBox(width: 6),
+                    ChoiceChip(
+                      showCheckmark: false,
+                      visualDensity: VisualDensity.compact,
+                      label: Text(
+                        '$sec (${allQs.where((e) => e.sectionName.trim() == sec).length})',
+                      ),
+                      selected: sectionFilter == sec,
+                      onSelected: (_) {
+                        setLocal(() => sectionFilter = sec);
+                        setState(() => _paperSectionFilter = sec);
+                      },
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 6, 20, 8),
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final entry in const [
+                  ('all', '全部'),
+                  ('todo', '未做'),
+                  ('correct', '已做对'),
+                  ('wrong', '错题/部分'),
+                  ('solved', 'AI已解'),
+                ])
+                  ChoiceChip(
+                    showCheckmark: false,
+                    visualDensity: VisualDensity.compact,
+                    label: Text(entry.$2, style: const TextStyle(fontSize: 12)),
+                    selected: statusFilter == entry.$1,
+                    onSelected: (_) => setLocal(() => statusFilter = entry.$1),
+                  ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          Flexible(
+            child: filtered.isEmpty
+                ? Padding(
+                    padding: const EdgeInsets.all(28),
+                    child: Text(
+                      '没有匹配条件的题目',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: scheme.onSurfaceVariant),
+                    ),
+                  )
+                : ListView(
+                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+                    shrinkWrap: true,
+                    children: [
+                      for (final entry in grouped.entries) ...[
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 8, top: 4),
+                          child: Row(
+                            children: [
+                              Icon(
+                                Icons.folder_outlined,
+                                size: 15,
+                                color: scheme.primary,
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  '${entry.key}（${entry.value.length} 题）',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: scheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final item in entry.value)
+                              _buildDirectoryTile(
+                                ctx: ctx,
+                                scheme: scheme,
+                                item: item,
+                                selected: item.id == activeQuestionId,
+                                onTap: () {
+                                  Navigator.of(ctx).pop();
+                                  notifier.selectQuestion(item.id);
+                                  final idx = paper.questions
+                                      .indexWhere((e) => e.id == item.id);
+                                  _scrollStripNearIndex(
+                                    idx,
+                                    paper.questions.length,
+                                  );
+                                },
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                      ],
+                    ],
+                  ),
+          ),
+        ],
+      );
+    }
+
+    if (isCompact) {
+      await showModalBottomSheet<void>(
+        context: context,
+        useRootNavigator: true,
+        isScrollControlled: true,
+        useSafeArea: true,
+        showDragHandle: true,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setLocal) => ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(ctx).size.height * 0.82,
+            ),
+            child: buildBody(ctx, setLocal),
+          ),
+        ),
+      );
+    } else {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setLocal) => Dialog(
+            insetPadding: const EdgeInsets.all(24),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: 720,
+                maxHeight: MediaQuery.of(ctx).size.height * 0.8,
+              ),
+              child: buildBody(ctx, setLocal),
+            ),
+          ),
+        ),
+      );
+    }
+
+    searchCtrl.dispose();
+  }
+
+  Widget _buildDirectoryTile({
+    required BuildContext ctx,
+    required ColorScheme scheme,
+    required ExamQuestionModel item,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final statusColor = switch (item.latestVerdict) {
+      'correct' => Colors.green,
+      'partial' => Colors.orange,
+      'solved' => scheme.primary,
+      'wrong' => Colors.red,
+      _ => null,
+    };
+    return Tooltip(
+      message:
+          '${item.sectionName.isNotEmpty ? '${item.sectionName} · ' : ''}第 ${item.questionNo} 题 · ${item.questionTypeLabel} · ${item.maxScoreLabel} (#${item.displayCode})',
+      child: Material(
+        color: selected
+            ? scheme.primaryContainer
+            : scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onTap,
+          child: Container(
+            constraints: const BoxConstraints(minWidth: 68),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: selected
+                    ? scheme.primary
+                    : (statusColor?.withValues(alpha: 0.45) ??
+                        scheme.outlineVariant.withValues(alpha: 0.7)),
+                width: selected ? 1.5 : 1,
+              ),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (statusColor != null) ...[
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: statusColor,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                    ],
+                    Text(
+                      item.questionNo,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                        color: selected
+                            ? scheme.onPrimaryContainer
+                            : scheme.onSurface,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  '${item.questionTypeLabel}·${item.maxScoreLabel}',
+                  style: TextStyle(
+                    fontSize: 10,
+                    color: selected
+                        ? scheme.onPrimaryContainer.withValues(alpha: 0.8)
+                        : scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _syncQuestionInputs(ExamQuestionModel? q) {
@@ -765,6 +1151,7 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
 
     _syncQuestionInputs(state.activeQuestion);
 
+    final segOverflow = layout.isCompact ? TextOverflow.ellipsis : null;
     final modeToggle = SegmentedButton<int>(
       showSelectedIcon: false,
       style: layout.isCompact
@@ -780,11 +1167,11 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
           icon: layout.isCompact
               ? null
               : const Icon(Icons.description_outlined, size: 17),
-          label: const Text(
+          label: Text(
             '试卷刷题',
             maxLines: 1,
             softWrap: false,
-            overflow: TextOverflow.ellipsis,
+            overflow: segOverflow,
           ),
         ),
         ButtonSegment(
@@ -792,11 +1179,11 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
           icon: layout.isCompact
               ? null
               : const Icon(Icons.manage_search_rounded, size: 17),
-          label: const Text(
+          label: Text(
             '题号速查',
             maxLines: 1,
             softWrap: false,
-            overflow: TextOverflow.ellipsis,
+            overflow: segOverflow,
           ),
         ),
         ButtonSegment(
@@ -808,7 +1195,7 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
             '错题本 (${state.mistakes.length})',
             maxLines: 1,
             softWrap: false,
-            overflow: TextOverflow.ellipsis,
+            overflow: segOverflow,
           ),
         ),
       ],
@@ -897,7 +1284,7 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
         builder: (context, constraints) {
           final availW = constraints.maxWidth;
           // Single-row desktop/Web bar with Paper Dropdown right in the middle!
-          if (availW >= 940) {
+          if (availW >= 960) {
             return Row(
               children: [
                 modeToggle,
@@ -907,16 +1294,16 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                     child: Align(
                       alignment: Alignment.centerLeft,
                       child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 420),
+                        constraints: const BoxConstraints(maxWidth: 400),
                         child: buildPaperDropdown(),
                       ),
                     ),
                   )
                 else
                   const Spacer(),
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
                 ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 200),
+                  constraints: const BoxConstraints(maxWidth: 190),
                   child: OutlinedButton.icon(
                     onPressed: _showAiModelPickerSheet,
                     icon: Icon(
@@ -1188,7 +1575,17 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
         )
         .toList();
 
-    // Left-aligned action buttons + optional sub-paper filter + question chips
+    final activeIdx = visibleQuestions.indexWhere(
+      (q) => q.id == activeQuestion?.id,
+    );
+
+    void selectVisibleAt(int idx) {
+      if (idx < 0 || idx >= visibleQuestions.length) return;
+      notifier.selectQuestion(visibleQuestions[idx].id);
+      _scrollStripNearIndex(idx, visibleQuestions.length);
+    }
+
+    // Left-aligned action buttons + compact sub-paper menu + single-row fixed-height question bar
     final selectorHeader = activePaper == null
         ? const SizedBox.shrink()
         : Padding(
@@ -1240,83 +1637,344 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                       icon: const Icon(Icons.delete_outline_rounded, size: 16),
                       label: const Text('删除试卷'),
                     ),
+                    if (distinctSections.length > 1)
+                      PopupMenuButton<String>(
+                        tooltip: '按子卷筛选',
+                        onSelected: (val) => setState(
+                          () => _paperSectionFilter = val == '__all__' ? null : val,
+                        ),
+                        itemBuilder: (_) => [
+                          PopupMenuItem<String>(
+                            value: '__all__',
+                            child: Text(
+                              '全部子卷（${activePaper.questions.length} 题）',
+                              style: TextStyle(
+                                fontWeight: effectiveSectionFilter == null
+                                    ? FontWeight.w700
+                                    : FontWeight.w400,
+                              ),
+                            ),
+                          ),
+                          for (final sec in distinctSections)
+                            PopupMenuItem<String>(
+                              value: sec,
+                              child: Text(
+                                '$sec（${activePaper.questions.where((q) => q.sectionName.trim() == sec).length} 题）',
+                                style: TextStyle(
+                                  fontWeight: effectiveSectionFilter == sec
+                                      ? FontWeight.w700
+                                      : FontWeight.w400,
+                                ),
+                              ),
+                            ),
+                        ],
+                        child: Container(
+                          height: 36,
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
+                          decoration: BoxDecoration(
+                            color: effectiveSectionFilter != null
+                                ? scheme.secondaryContainer
+                                : scheme.surfaceContainerLow,
+                            borderRadius: BorderRadius.circular(18),
+                            border: Border.all(
+                              color: scheme.outlineVariant.withValues(alpha: 0.8),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.folder_outlined,
+                                size: 15,
+                                color: scheme.primary,
+                              ),
+                              const SizedBox(width: 6),
+                              ConstrainedBox(
+                                constraints: const BoxConstraints(maxWidth: 160),
+                                child: Text(
+                                  effectiveSectionFilter == null
+                                      ? '子卷：全部 (${distinctSections.length}套)'
+                                      : '子卷：$effectiveSectionFilter',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 2),
+                              Icon(
+                                Icons.arrow_drop_down_rounded,
+                                size: 18,
+                                color: scheme.onSurfaceVariant,
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    else if (distinctSections.length == 1)
+                      Container(
+                        height: 34,
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerLow,
+                          borderRadius: BorderRadius.circular(17),
+                          border: Border.all(
+                            color: scheme.outlineVariant.withValues(alpha: 0.65),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.folder_outlined,
+                              size: 14,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              distinctSections.first,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: scheme.onSurfaceVariant,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                   ],
                 ),
-                if (distinctSections.length > 1) ...[
-                  const SizedBox(height: 8),
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        Text(
-                          '子卷',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        ChoiceChip(
-                          showCheckmark: false,
-                          visualDensity: VisualDensity.compact,
-                          label: Text('全部 (${activePaper.questions.length})'),
-                          selected: effectiveSectionFilter == null,
-                          onSelected: (_) =>
-                              setState(() => _paperSectionFilter = null),
-                        ),
-                        for (final sec in distinctSections) ...[
-                          const SizedBox(width: 6),
-                          ChoiceChip(
-                            showCheckmark: false,
-                            visualDensity: VisualDensity.compact,
-                            label: Text(sec),
-                            selected: effectiveSectionFilter == sec,
-                            onSelected: (_) =>
-                                setState(() => _paperSectionFilter = sec),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
                 if (visibleQuestions.isNotEmpty) ...[
                   const SizedBox(height: 8),
-                  Wrap(
-                    alignment: WrapAlignment.start,
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final q in visibleQuestions)
-                        ChoiceChip(
+                  Container(
+                    height: 44,
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: scheme.outlineVariant.withValues(alpha: 0.75),
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        IconButton(
+                          tooltip: '上一题',
                           visualDensity: VisualDensity.compact,
-                          selected: q.id == activeQuestion?.id,
-                          avatar: q.latestVerdict == null
-                              ? null
-                              : Icon(
-                                  switch (q.latestVerdict) {
-                                    'correct' => Icons.check_circle,
-                                    'partial' => Icons.warning_amber_rounded,
-                                    'solved' => Icons.lightbulb_outline_rounded,
-                                    _ => Icons.cancel,
-                                  },
-                                  size: 16,
-                                  color: switch (q.latestVerdict) {
-                                    'correct' => Colors.green,
-                                    'partial' => Colors.orange,
-                                    'solved' => scheme.primary,
-                                    _ => Colors.red,
-                                  },
-                                ),
-                          label: Text(
-                            effectiveSectionFilter == null &&
-                                    q.sectionName.isNotEmpty
-                                ? '${q.sectionName} · 第 ${q.questionNo} 题'
-                                : '第 ${q.questionNo} 题',
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 32,
+                            minHeight: 32,
                           ),
-                          onSelected: (_) => notifier.selectQuestion(q.id),
+                          onPressed: activeIdx > 0
+                              ? () => selectVisibleAt(activeIdx - 1)
+                              : null,
+                          icon: const Icon(Icons.chevron_left_rounded, size: 20),
                         ),
-                    ],
+                        InkWell(
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: () => _showQuestionDirectorySheet(
+                            paper: activePaper,
+                            distinctSections: distinctSections,
+                            activeQuestionId: activeQuestion?.id,
+                            isCompact: layout.isCompact,
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 4,
+                            ),
+                            child: Text(
+                              '${activeIdx >= 0 ? activeIdx + 1 : 1}/${visibleQuestions.length}',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: scheme.onSurfaceVariant,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        Container(
+                          width: 1,
+                          height: 20,
+                          margin: const EdgeInsets.symmetric(horizontal: 4),
+                          color: scheme.outlineVariant.withValues(alpha: 0.7),
+                        ),
+                        Expanded(
+                          child: ScrollConfiguration(
+                            behavior: const _HorizontalDragScrollBehavior(),
+                            child: ListView.separated(
+                              controller: _questionStripCtrl,
+                              scrollDirection: Axis.horizontal,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                                vertical: 6,
+                              ),
+                              itemCount: visibleQuestions.length,
+                              separatorBuilder: (_, _) =>
+                                  const SizedBox(width: 6),
+                              itemBuilder: (_, idx) {
+                                final q = visibleQuestions[idx];
+                                final selected = q.id == activeQuestion?.id;
+                                final prevSec = idx > 0
+                                    ? visibleQuestions[idx - 1].sectionName.trim()
+                                    : null;
+                                final curSec = q.sectionName.trim();
+                                final showInlineSectionTag =
+                                    effectiveSectionFilter == null &&
+                                        distinctSections.length > 1 &&
+                                        curSec.isNotEmpty &&
+                                        curSec != prevSec;
+                                final dotColor = switch (q.latestVerdict) {
+                                  'correct' => Colors.green,
+                                  'partial' => Colors.orange,
+                                  'solved' => scheme.primary,
+                                  'wrong' => Colors.red,
+                                  _ => null,
+                                };
+                                final pill = Tooltip(
+                                  message:
+                                      '${curSec.isNotEmpty ? '$curSec · ' : ''}第 ${q.questionNo} 题 · ${q.questionTypeLabel} · ${q.maxScoreLabel}',
+                                  child: Material(
+                                    color: selected
+                                        ? scheme.primaryContainer
+                                        : scheme.surface,
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: InkWell(
+                                      borderRadius: BorderRadius.circular(10),
+                                      onTap: () => notifier.selectQuestion(q.id),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                        ),
+                                        alignment: Alignment.center,
+                                        decoration: BoxDecoration(
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                          border: Border.all(
+                                            color: selected
+                                                ? scheme.primary
+                                                : scheme.outlineVariant
+                                                    .withValues(alpha: 0.75),
+                                            width: selected ? 1.4 : 1,
+                                          ),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (dotColor != null) ...[
+                                              Container(
+                                                width: 7,
+                                                height: 7,
+                                                decoration: BoxDecoration(
+                                                  color: dotColor,
+                                                  shape: BoxShape.circle,
+                                                ),
+                                              ),
+                                              const SizedBox(width: 5),
+                                            ],
+                                            Text(
+                                              q.questionNo,
+                                              style: TextStyle(
+                                                fontSize: 12.5,
+                                                fontWeight: selected
+                                                    ? FontWeight.w700
+                                                    : FontWeight.w500,
+                                                color: selected
+                                                    ? scheme.onPrimaryContainer
+                                                    : scheme.onSurface,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                );
+                                if (!showInlineSectionTag) return pill;
+                                return Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 7,
+                                        vertical: 4,
+                                      ),
+                                      margin: const EdgeInsets.only(right: 6),
+                                      decoration: BoxDecoration(
+                                        color: scheme.surfaceContainerHighest
+                                            .withValues(alpha: 0.8),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Text(
+                                        curSec,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: scheme.onSurfaceVariant,
+                                        ),
+                                      ),
+                                    ),
+                                    pill,
+                                  ],
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                        Container(
+                          width: 1,
+                          height: 20,
+                          margin: const EdgeInsets.symmetric(horizontal: 4),
+                          color: scheme.outlineVariant.withValues(alpha: 0.7),
+                        ),
+                        IconButton(
+                          tooltip: '下一题',
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 32,
+                            minHeight: 32,
+                          ),
+                          onPressed: activeIdx >= 0 &&
+                                  activeIdx < visibleQuestions.length - 1
+                              ? () => selectVisibleAt(activeIdx + 1)
+                              : null,
+                          icon: const Icon(
+                            Icons.chevron_right_rounded,
+                            size: 20,
+                          ),
+                        ),
+                        const SizedBox(width: 2),
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                          ),
+                          onPressed: () => _showQuestionDirectorySheet(
+                            paper: activePaper,
+                            distinctSections: distinctSections,
+                            activeQuestionId: activeQuestion?.id,
+                            isCompact: layout.isCompact,
+                          ),
+                          icon: const Icon(Icons.grid_view_rounded, size: 16),
+                          label: Text(
+                            layout.isCompact
+                                ? '目录'
+                                : '答题卡 (${visibleQuestions.length})',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ],
@@ -2607,4 +3265,17 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
       ],
     );
   }
+}
+
+class _HorizontalDragScrollBehavior extends ScrollBehavior {
+  const _HorizontalDragScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => const {
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.trackpad,
+        PointerDeviceKind.stylus,
+        PointerDeviceKind.unknown,
+      };
 }

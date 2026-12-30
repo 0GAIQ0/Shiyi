@@ -36,8 +36,9 @@ void main() {
       await tester.tap(find.text('刷题'));
       await tester.pumpAndSettle();
 
-      // Verify paper dropdown in top toolbar + left-aligned actions + auto-score + direct solve
+      // Verify paper dropdown in top toolbar + left-aligned actions + compact question navigator + auto-score + direct solve
       expect(find.byType(DropdownButton<String>), findsOneWidget);
+      expect(find.textContaining('答题卡'), findsOneWidget);
       expect(find.textContaining('原题扫描区'), findsOneWidget);
       expect(find.text('#PRE-1'), findsOneWidget);
       expect(find.text('删除试卷'), findsOneWidget);
@@ -45,6 +46,13 @@ void main() {
       expect(find.textContaining('手写作答与 AI 分步批改'), findsOneWidget);
       expect(find.textContaining('AI 读取到的手写作答'), findsOneWidget);
       expect(find.textContaining('逐步骤推导批注'), findsOneWidget);
+
+      // Open grouped Question Directory ("答题卡") and dismiss
+      await tester.tap(find.textContaining('答题卡'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('搜索题号'), findsOneWidget);
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
 
       // Switch to Direct AI Solve mode (no handwriting needed)
       await tester.tap(find.text('AI 直接解答'));

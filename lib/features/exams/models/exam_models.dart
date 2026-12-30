@@ -707,6 +707,22 @@ class ExamQuestionModel {
     return '$prefix-$questionNo';
   }
 
+  String get questionTypeLabel => switch (questionType) {
+        'choice' => '选择',
+        'fill_blank' => '填空',
+        'proof' => '证明',
+        'short_answer' => '简答',
+        _ => '计算',
+      };
+
+  String get maxScoreLabel {
+    if (maxScore <= 0) return 'AI判分';
+    final s = maxScore == maxScore.roundToDouble()
+        ? maxScore.toInt().toString()
+        : maxScore.toStringAsFixed(1);
+    return '$s分';
+  }
+
   factory ExamQuestionModel.fromJson(Map<String, dynamic> json) {
     return ExamQuestionModel(
       id: json['id'] as String,

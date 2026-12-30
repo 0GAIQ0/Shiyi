@@ -767,33 +767,49 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
 
     final modeToggle = SegmentedButton<int>(
       showSelectedIcon: false,
-      style: ButtonStyle(
-        visualDensity: VisualDensity.compact,
-        padding: WidgetStatePropertyAll(
-          EdgeInsets.symmetric(horizontal: layout.isCompact ? 6 : 10),
-        ),
-      ),
+      style: layout.isCompact
+          ? const ButtonStyle(
+              padding: WidgetStatePropertyAll(
+                EdgeInsets.symmetric(horizontal: 6),
+              ),
+            )
+          : null,
       segments: [
         ButtonSegment(
           value: 0,
           icon: layout.isCompact
               ? null
-              : const Icon(Icons.description_outlined, size: 16),
-          label: const Text('试卷刷题'),
+              : const Icon(Icons.description_outlined, size: 17),
+          label: const Text(
+            '试卷刷题',
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.ellipsis,
+          ),
         ),
         ButtonSegment(
           value: 1,
           icon: layout.isCompact
               ? null
-              : const Icon(Icons.manage_search_rounded, size: 16),
-          label: const Text('题号速查'),
+              : const Icon(Icons.manage_search_rounded, size: 17),
+          label: const Text(
+            '题号速查',
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.ellipsis,
+          ),
         ),
         ButtonSegment(
           value: 2,
           icon: layout.isCompact
               ? null
-              : const Icon(Icons.bookmark_remove_outlined, size: 16),
-          label: Text('错题本 (${state.mistakes.length})'),
+              : const Icon(Icons.bookmark_remove_outlined, size: 17),
+          label: Text(
+            '错题本 (${state.mistakes.length})',
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.ellipsis,
+          ),
         ),
       ],
       selected: {_modeIndex},
@@ -881,7 +897,7 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
         builder: (context, constraints) {
           final availW = constraints.maxWidth;
           // Single-row desktop/Web bar with Paper Dropdown right in the middle!
-          if (availW >= 880) {
+          if (availW >= 940) {
             return Row(
               children: [
                 modeToggle,

@@ -254,8 +254,8 @@ class ExamsRepository {
         onSendProgress: onSendProgress,
         cancelToken: cancelToken,
         options: Options(
-          sendTimeout: const Duration(seconds: 180),
-          receiveTimeout: const Duration(seconds: 240),
+          sendTimeout: const Duration(seconds: 240),
+          receiveTimeout: const Duration(seconds: 300),
         ),
       );
       return ExamPaperDetailModel.fromJson(resp.data!);
@@ -314,6 +314,7 @@ class ExamsRepository {
     String paperId, {
     String? providerId,
     String? pageId,
+    String? previousSection,
   }) async {
     try {
       final resp = await _api.dio.post<Map<String, dynamic>>(
@@ -321,8 +322,10 @@ class ExamsRepository {
         queryParameters: {
           'provider_id': ?providerId,
           'page_id': ?pageId,
+          if (previousSection != null && previousSection.trim().isNotEmpty)
+            'previous_section': previousSection.trim(),
         },
-        options: Options(receiveTimeout: const Duration(seconds: 180)),
+        options: Options(receiveTimeout: const Duration(seconds: 120)),
       );
       final data = resp.data ?? const {};
       return (

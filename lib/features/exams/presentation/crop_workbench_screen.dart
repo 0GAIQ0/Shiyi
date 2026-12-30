@@ -24,6 +24,10 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
   bool _useEnhanced = true;
   bool _loading = true;
   bool _aiCropping = false;
+  bool _cancelBatchCrop = false;
+  int _batchDone = 0;
+  int _batchTotal = 0;
+  String _batchSection = '';
   bool _saving = false;
   String? _statusMsg;
 
@@ -186,41 +190,330 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
     );
   }
 
+  String _findPreviousSectionBefore(int pageIdx) {
+    final pages = _paper?.pages ?? const <ExamPageModel>[];
+    for (var i = pageIdx - 1; i >= 0; i--) {
+      final list = _boxesByPageId[pages[i].id] ?? const <DraftCropBoxModel>[];
+      for (var j = list.length - 1; j >= 0; j--) {
+        final sec = list[j].paperSection.trim();
+        if (sec.isNotEmpty) return sec;
+      }
+    }
+    return '';
+  }
+
+  Future<void> _jumpToPageDialog() async {
+    final pages = _paper?.pages ?? const <ExamPageModel>[];
+    if (pages.length <= 1) return;
+    final ctrl = TextEditingController(text: '${_pageIndex + 1}');
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('跳转到指定页'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          decoration: InputDecoration(
+            labelText: '页码（1 ~ ${pages.length}）',
+            isDense: true,
+          ),
+          onSubmitted: (_) => Navigator.of(ctx).pop(),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final target = int.tryParse(ctrl.text.trim());
+              Navigator.of(ctx).pop();
+              if (target != null && target >= 1 && target <= pages.length) {
+                setState(() {
+                  _pageIndex = target - 1;
+                  _selectedBoxId = _currentBoxes.firstOrNull?.id;
+                });
+              }
+            },
+            child: const Text('跳转'),
+          ),
+        ],
+      ),
+    );
+    ctrl.dispose();
+  }
+
   Future<void> _runAutoCrop({required bool currentPageOnly}) async {
+    if (!currentPageOnly) {
+      await _showBatchAutoCropDialog();
+      return;
+    }
     final page = _currentPage;
-    if (currentPageOnly && page == null) return;
+    if (page == null) return;
+    final prevSec = _findPreviousSectionBefore(_pageIndex);
     setState(() {
       _aiCropping = true;
-      _statusMsg = currentPageOnly
-          ? '正在调用视觉模型识别第 ${page!.pageNum} 页题目（自动判断子卷名、题型与分值）…'
-          : '正在调用视觉模型逐页切分整份文档（共 ${_paper?.pages.length ?? 0} 页），请稍候…';
+      _cancelBatchCrop = false;
+      _batchDone = 0;
+      _batchTotal = 1;
+      _batchSection = prevSec;
+      _statusMsg =
+          '正在调用视觉模型识别第 ${page.pageNum} 页题目（自动读取左侧竖排装订线套卷时间、题型与分值）…';
     });
     try {
       final res = await ref.read(examsRepositoryProvider).autoCropPaper(
             widget.paperId,
-            pageId: currentPageOnly ? page!.id : null,
+            pageId: page.id,
+            previousSection: prevSec,
           );
       for (final p in res.pages) {
-        if (!currentPageOnly || p.id == page!.id) {
+        if (p.id == page.id) {
           _boxesByPageId[p.id] = List<DraftCropBoxModel>.from(p.draftBoxes);
         }
       }
+      final sec = _currentBoxes
+          .map((b) => b.paperSection.trim())
+          .firstWhere((s) => s.isNotEmpty, orElse: () => '');
       if (mounted) {
         setState(() {
           _aiCropping = false;
+          _batchTotal = 0;
           _selectedBoxId = _currentBoxes.firstOrNull?.id;
-          _statusMsg = currentPageOnly
-              ? '第 ${page!.pageNum} 页 AI 切题完成（模型：${res.modelUsed}，识别 ${_currentBoxes.length} 题，已自动判断子卷、题型与分值）'
-              : '全卷 AI 切题完成（模型：${res.modelUsed}，共 $_totalBoxCount 个题框）';
+          _statusMsg =
+              '第 ${page.pageNum} 页 AI 切题完成（模型：${res.modelUsed}，识别 ${_currentBoxes.length} 题'
+              '${sec.isNotEmpty ? '，子卷：$sec' : ''}）';
         });
       }
     } catch (e) {
       if (mounted) {
         setState(() {
           _aiCropping = false;
+          _batchTotal = 0;
           _statusMsg = 'AI 切题失败：$e';
         });
       }
+    }
+  }
+
+  Future<void> _showBatchAutoCropDialog() async {
+    final pages = _paper?.pages ?? const <ExamPageModel>[];
+    if (pages.isEmpty) return;
+
+    final uncroppedIndices = <int>[
+      for (var i = 0; i < pages.length; i++)
+        if ((_boxesByPageId[pages[i].id] ?? const []).isEmpty) i,
+    ];
+    final defaultStart = _pageIndex + 1;
+    final defaultEnd = (_pageIndex + 6).clamp(1, pages.length);
+    final startCtrl = TextEditingController(text: '$defaultStart');
+    final endCtrl = TextEditingController(text: '$defaultEnd');
+    String mode = uncroppedIndices.isNotEmpty && uncroppedIndices.length < pages.length
+        ? 'uncropped'
+        : 'range'; // range | uncropped | all
+
+    List<int>? chosenIndices;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: Text('批量 AI 逐页切题（共 ${pages.length} 页）'),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '为避免大文档超时，系统会逐页切题并每页自动存档，且自动读取左侧装订线套卷时间并向下沿用，随时可暂停。',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                    height: 1.45,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                RadioGroup<String>(
+                  groupValue: mode,
+                  onChanged: (v) {
+                    if (v != null) setLocal(() => mode = v);
+                  },
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const RadioListTile<String>(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        value: 'range',
+                        title: Text('切指定页码范围（推荐按单套卷分批切）'),
+                      ),
+                      if (mode == 'range')
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(32, 0, 8, 8),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: TextField(
+                                  controller: startCtrl,
+                                  keyboardType: TextInputType.number,
+                                  decoration: const InputDecoration(
+                                    labelText: '起始页',
+                                    isDense: true,
+                                  ),
+                                ),
+                              ),
+                              const Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 10),
+                                child: Text('~'),
+                              ),
+                              Expanded(
+                                child: TextField(
+                                  controller: endCtrl,
+                                  keyboardType: TextInputType.number,
+                                  decoration: const InputDecoration(
+                                    labelText: '结束页',
+                                    isDense: true,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      RadioListTile<String>(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        value: 'uncropped',
+                        enabled: uncroppedIndices.isNotEmpty,
+                        title: Text('仅切尚未切题的页（剩余 ${uncroppedIndices.length} 页）'),
+                      ),
+                      RadioListTile<String>(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        value: 'all',
+                        title: Text('重新逐页切全部 ${pages.length} 页'),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('取消'),
+            ),
+            FilledButton.icon(
+              onPressed: () {
+                if (mode == 'range') {
+                  var s = int.tryParse(startCtrl.text.trim()) ?? defaultStart;
+                  var e = int.tryParse(endCtrl.text.trim()) ?? defaultEnd;
+                  s = s.clamp(1, pages.length);
+                  e = e.clamp(1, pages.length);
+                  if (s > e) {
+                    final t = s;
+                    s = e;
+                    e = t;
+                  }
+                  chosenIndices = [for (var i = s - 1; i <= e - 1; i++) i];
+                } else if (mode == 'uncropped') {
+                  chosenIndices = uncroppedIndices;
+                } else {
+                  chosenIndices = [for (var i = 0; i < pages.length; i++) i];
+                }
+                Navigator.of(ctx).pop();
+              },
+              icon: const Icon(Icons.play_arrow_rounded, size: 18),
+              label: const Text('开始逐页切题'),
+            ),
+          ],
+        ),
+      ),
+    );
+    startCtrl.dispose();
+    endCtrl.dispose();
+
+    if (chosenIndices != null && chosenIndices!.isNotEmpty) {
+      await _runBatchAutoCrop(chosenIndices!);
+    }
+  }
+
+  Future<void> _runBatchAutoCrop(List<int> targetIndices) async {
+    final pages = _paper?.pages ?? const <ExamPageModel>[];
+    if (pages.isEmpty || targetIndices.isEmpty) return;
+
+    var runningSection = _findPreviousSectionBefore(targetIndices.first);
+    var completed = 0;
+    var failed = 0;
+    var lastModel = '';
+
+    setState(() {
+      _aiCropping = true;
+      _cancelBatchCrop = false;
+      _batchDone = 0;
+      _batchTotal = targetIndices.length;
+      _batchSection = runningSection;
+      _statusMsg =
+          '开始逐页 AI 切题（共 ${targetIndices.length} 页，每页自动保存，不会超时）…';
+    });
+
+    for (final idx in targetIndices) {
+      if (_cancelBatchCrop || !mounted) break;
+      final page = pages[idx];
+      setState(() {
+        _pageIndex = idx;
+        _selectedBoxId = _boxesByPageId[page.id]?.firstOrNull?.id;
+        _statusMsg =
+            '正在 AI 切第 ${page.pageNum} 页（进度 $completed / ${targetIndices.length}'
+            '${runningSection.isNotEmpty ? ' · 当前子卷：$runningSection' : ''} · 累计 $_totalBoxCount 题）…';
+      });
+      try {
+        final res = await ref.read(examsRepositoryProvider).autoCropPaper(
+              widget.paperId,
+              pageId: page.id,
+              previousSection: runningSection,
+            );
+        lastModel = res.modelUsed;
+        for (final p in res.pages) {
+          if (p.id == page.id) {
+            _boxesByPageId[p.id] = List<DraftCropBoxModel>.from(p.draftBoxes);
+          }
+        }
+        final pageBoxes = _boxesByPageId[page.id] ?? const <DraftCropBoxModel>[];
+        for (var j = pageBoxes.length - 1; j >= 0; j--) {
+          final sec = pageBoxes[j].paperSection.trim();
+          if (sec.isNotEmpty) {
+            runningSection = sec;
+            break;
+          }
+        }
+        completed++;
+        if (mounted) {
+          setState(() {
+            _batchDone = completed + failed;
+            _batchSection = runningSection;
+            _selectedBoxId = pageBoxes.firstOrNull?.id;
+          });
+        }
+      } catch (_) {
+        failed++;
+        if (mounted) {
+          setState(() => _batchDone = completed + failed);
+        }
+      }
+    }
+
+    if (mounted) {
+      final wasCancelled = _cancelBatchCrop;
+      setState(() {
+        _aiCropping = false;
+        _cancelBatchCrop = false;
+        _batchTotal = 0;
+        _statusMsg = wasCancelled
+            ? '已暂停批量切题（已完成 $completed 页并自动保存，累计 $_totalBoxCount 个题框）'
+            : '批量 AI 切题完成（成功 $completed 页${failed > 0 ? '，跳过失败 $failed 页' : ''}'
+                '${lastModel.isNotEmpty ? ' · 模型：$lastModel' : ''} · 累计 $_totalBoxCount 个题框，点右上角「确认切题」即可刷题）';
+      });
     }
   }
 
@@ -623,10 +916,20 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
                                       : null,
                                   icon: const Icon(Icons.chevron_left_rounded),
                                 ),
-                                Text(
-                                  '第 ${_pageIndex + 1} / ${_paper!.pages.length} 页',
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w600,
+                                InkWell(
+                                  borderRadius: BorderRadius.circular(8),
+                                  onTap: _jumpToPageDialog,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 4,
+                                    ),
+                                    child: Text(
+                                      '第 ${_pageIndex + 1} / ${_paper!.pages.length} 页',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
                                   ),
                                 ),
                                 IconButton(
@@ -727,12 +1030,64 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
                           vertical: 8,
                         ),
                         color: scheme.secondaryContainer,
-                        child: Text(
-                          _statusMsg!,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            color: scheme.onSecondaryContainer,
-                          ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    _statusMsg!,
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      color: scheme.onSecondaryContainer,
+                                    ),
+                                  ),
+                                ),
+                                if (_aiCropping && _batchTotal > 1) ...[
+                                  const SizedBox(width: 8),
+                                  FilledButton.tonalIcon(
+                                    style: FilledButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                    ),
+                                    onPressed: _cancelBatchCrop
+                                        ? null
+                                        : () => setState(
+                                              () => _cancelBatchCrop = true,
+                                            ),
+                                    icon: const Icon(
+                                      Icons.pause_circle_outline_rounded,
+                                      size: 16,
+                                    ),
+                                    label: Text(
+                                      _cancelBatchCrop ? '暂停中…' : '暂停',
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                            if (_aiCropping && _batchTotal > 1) ...[
+                              const SizedBox(height: 6),
+                              LinearProgressIndicator(
+                                value: _batchDone / _batchTotal,
+                                minHeight: 4,
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              if (_batchSection.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: Text(
+                                    '当前识别套卷：$_batchSection（已完成 $_batchDone / $_batchTotal 页）',
+                                    style: TextStyle(
+                                      fontSize: 11.5,
+                                      color: scheme.onSecondaryContainer
+                                          .withValues(alpha: 0.85),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ],
                         ),
                       )
                     else if (boxes.isEmpty)

@@ -528,6 +528,10 @@ class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
                     ),
                   ),
                 ],
+                if (state.lastSelfTest != null) ...[
+                  const SizedBox(height: 12),
+                  _SelfTestResultCard(result: state.lastSelfTest!),
+                ],
                 if (state.errorMessage != null) ...[
                   const SizedBox(height: 12),
                   Container(
@@ -690,6 +694,31 @@ class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
                                       ),
                                 label: const Text('测试并拉取模型'),
                               ),
+                              FilledButton.icon(
+                                onPressed: (isPreview ||
+                                        state.selfTestingId == p.id)
+                                    ? null
+                                    : () => ref
+                                        .read(aiProvidersProvider.notifier)
+                                        .selfTestProvider(p.id),
+                                icon: state.selfTestingId == p.id
+                                    ? const SizedBox(
+                                        width: 14,
+                                        height: 14,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(
+                                        Icons.biotech_outlined,
+                                        size: 16,
+                                      ),
+                                label: Text(
+                                  state.selfTestingId == p.id
+                                      ? '识图判卷自测中…'
+                                      : '识图与判卷自测',
+                                ),
+                              ),
                               if (p.isOwner && !isPreview)
                                 OutlinedButton.icon(
                                   onPressed: () =>
@@ -729,6 +758,111 @@ class _AiSettingsScreenState extends ConsumerState<AiSettingsScreen> {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _SelfTestResultCard extends StatelessWidget {
+  const _SelfTestResultCard({required this.result});
+  final AiSelfTestResultModel result;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final (accent, title) = result.ok && result.visionSupported
+        ? (Colors.green.shade700, '识图 + 分步判卷自测全部通过')
+        : result.ok && result.gradingJsonOk
+            ? (Colors.orange.shade800, '仅支持纯文本解题/判卷（不支持图片识图）')
+            : (scheme.error, 'AI 识图与判卷自测未通过');
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: accent.withValues(alpha: 0.09),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: accent.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                result.ok && result.visionSupported
+                    ? Icons.verified_rounded
+                    : result.ok
+                        ? Icons.warning_amber_rounded
+                        : Icons.error_outline_rounded,
+                size: 20,
+                color: accent,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14,
+                    color: accent,
+                  ),
+                ),
+              ),
+              if (result.latencyMs > 0)
+                Text(
+                  '${(result.latencyMs / 1000).toStringAsFixed(1)}s',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              Chip(
+                visualDensity: VisualDensity.compact,
+                label: Text(
+                  result.visionSupported ? '✅ 图片视觉识别' : '❌ 图片视觉识别',
+                  style: const TextStyle(fontSize: 11.5),
+                ),
+              ),
+              Chip(
+                visualDensity: VisualDensity.compact,
+                label: Text(
+                  result.gradingJsonOk ? '✅ 判卷/解题 JSON' : '❌ 判卷/解题 JSON',
+                  style: const TextStyle(fontSize: 11.5),
+                ),
+              ),
+              if (result.modelTested.isNotEmpty)
+                Chip(
+                  visualDensity: VisualDensity.compact,
+                  label: Text(
+                    '模型：${result.modelTested}',
+                    style: const TextStyle(fontSize: 11.5),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            result.summary,
+            style: const TextStyle(fontSize: 13, height: 1.48),
+          ),
+          if (result.visionError.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(
+              '识图接口返回详情：${result.visionError}',
+              style: TextStyle(
+                fontSize: 11.5,
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }

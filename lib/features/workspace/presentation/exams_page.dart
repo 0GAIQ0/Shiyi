@@ -1,5 +1,6 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:image_picker/image_picker.dart';
@@ -12,6 +13,7 @@ import '../../exams/models/exam_models.dart';
 import '../../exams/presentation/mistake_to_flashcard_dialog.dart';
 import '../../exams/presentation/upload_exam_sheet.dart';
 import '../../exams/providers/exams_provider.dart';
+import '../../exams/widgets/exam_math_renderer.dart';
 
 class ExamsPage extends ConsumerStatefulWidget {
   const ExamsPage({super.key});
@@ -21,24 +23,34 @@ class ExamsPage extends ConsumerStatefulWidget {
 }
 
 class _ExamsPageState extends ConsumerState<ExamsPage> {
-  int _modeIndex = 0; // 0 = 试卷刷题, 1 = 错题本
+  int _modeIndex = 0; // 0 = 试卷刷题, 1 = 题号速查, 2 = 错题本
+  int _answerMode = 0; // 0 = 手写作答批改, 1 = AI 直接解答
   double _splitFraction = 0.48;
   String? _mistakeSubjectFilter;
   String? _mistakeStatusFilter;
 
-  // Answer submission form state
+  // Answer submission & direct solve form state
   final _answerTextCtrl = TextEditingController();
+  final _solvePromptCtrl = TextEditingController();
   final _refAnswerCtrl = TextEditingController();
   final _followupCtrl = TextEditingController();
   final List<(String filename, Uint8List bytes)> _answerPhotos = [];
   double _maxScore = 10.0;
   String? _lastBoundQuestionId;
 
+  // NotebookLM-style low-token Notein / Offline lookup state
+  final _lookupQueryCtrl = TextEditingController();
+  final List<(String filename, Uint8List bytes)> _lookupPhotos = [];
+  String _lookupMode = 'grade'; // grade | solve
+  bool _lookupIncludeNotes = true;
+
   @override
   void dispose() {
     _answerTextCtrl.dispose();
+    _solvePromptCtrl.dispose();
     _refAnswerCtrl.dispose();
     _followupCtrl.dispose();
+    _lookupQueryCtrl.dispose();
     super.dispose();
   }
 
@@ -47,12 +59,17 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
     _lastBoundQuestionId = q.id;
     _refAnswerCtrl.text = q.referenceAnswer;
     _answerTextCtrl.clear();
+    _solvePromptCtrl.clear();
     _answerPhotos.clear();
   }
 
-  Future<void> _pickAnswerPhoto({required bool fromCamera}) async {
+  Future<void> _pickImagesInto(
+    List<(String filename, Uint8List bytes)> target, {
+    required bool fromCamera,
+    required String prefix,
+  }) async {
     try {
-      if (fromCamera && !kIsWeb) {
+      if (!kIsWeb && fromCamera) {
         final shot = await ImagePicker().pickImage(
           source: ImageSource.camera,
           imageQuality: 90,
@@ -61,28 +78,47 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
         final bytes = await shot.readAsBytes();
         if (bytes.isNotEmpty) {
           setState(
-            () => _answerPhotos.add(('handwrite_${_answerPhotos.length + 1}.jpg', bytes)),
+            () => target.add(('${prefix}_${target.length + 1}.jpg', bytes)),
           );
         }
-      } else {
-        final picked = await FilePicker.pickFiles(
-          type: FileType.custom,
-          allowedExtensions: const ['jpg', 'jpeg', 'png', 'webp'],
-        );
-        for (final f in picked) {
-          final bytes = await f.readAsBytes();
-          if (bytes.isNotEmpty) _answerPhotos.add((f.name, bytes));
-        }
-        if (picked.isNotEmpty) setState(() {});
+        return;
       }
+      if (!kIsWeb) {
+        // Native Android Photo Picker / Gallery (fixes Android FilePicker SAF issues!)
+        final shots = await ImagePicker().pickMultiImage(imageQuality: 90);
+        if (shots.isEmpty) return;
+        for (final img in shots) {
+          final bytes = await img.readAsBytes();
+          if (bytes.isNotEmpty) {
+            final name = img.name.isNotEmpty
+                ? img.name
+                : '${prefix}_${target.length + 1}.jpg';
+            target.add((name, bytes));
+          }
+        }
+        if (mounted) setState(() {});
+        return;
+      }
+      final picked = await FilePicker.pickFiles(type: FileType.image);
+      for (final f in picked) {
+        final bytes = await f.readAsBytes();
+        if (bytes.isNotEmpty) target.add((f.name, bytes));
+      }
+      if (picked.isNotEmpty && mounted) setState(() {});
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('获取手写作答图失败：$e')),
+          SnackBar(content: Text('获取图片失败：$e')),
         );
       }
     }
   }
+
+  Future<void> _pickAnswerPhoto({required bool fromCamera}) => _pickImagesInto(
+        _answerPhotos,
+        fromCamera: fromCamera,
+        prefix: 'handwrite',
+      );
 
   Future<void> _submitGrade(ExamQuestionModel q) async {
     final ok = await ref.read(examsProvider.notifier).submitForGrading(
@@ -97,6 +133,70 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
         _answerTextCtrl.clear();
         _answerPhotos.clear();
       });
+    }
+  }
+
+  Future<void> _submitDirectSolve(ExamQuestionModel q) async {
+    final ok = await ref.read(examsProvider.notifier).solveQuestionDirectly(
+          questionId: q.id,
+          userPrompt: _solvePromptCtrl.text.trim(),
+          referenceAnswer: _refAnswerCtrl.text.trim(),
+        );
+    if (ok && mounted) {
+      setState(() => _solvePromptCtrl.clear());
+    }
+  }
+
+  Future<void> _submitNotebookLookup() async {
+    final ok = await ref.read(examsProvider.notifier).runNotebookLookup(
+          query: _lookupQueryCtrl.text.trim(),
+          mode: _lookupMode,
+          includeNotes: _lookupIncludeNotes,
+          maxScore: _maxScore,
+          noteinImages: List.from(_lookupPhotos),
+        );
+    if (ok && mounted) {
+      setState(() => _lookupPhotos.clear());
+    }
+  }
+
+  Future<void> _confirmDeletePaper(ExamPaperDetailModel paper) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('删除试卷'),
+        content: Text(
+          '确定删除「${paper.title}」吗？该试卷的扫描页、已切题目与批改记录将一并永久删除，无法恢复。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await ref.read(examsProvider.notifier).deletePaper(paper.id);
+    }
+  }
+
+  Future<void> _copyQuestionCode(String code) async {
+    await Clipboard.setData(ClipboardData(text: '#$code'));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('已复制题号 #$code，写在 Notein 或纸上后可零 Token 速查'),
+        ),
+      );
     }
   }
 
@@ -358,6 +458,37 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                           ),
                         ),
                       ),
+                    if (!isPreview)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+                        child: OutlinedButton.icon(
+                          onPressed: currentState.selfTestingId == active.id
+                              ? null
+                              : () async {
+                                  setLocal(() => feedbackMsg = '正在执行多模态识图与结构化判卷自测…');
+                                  final res = await ref
+                                      .read(aiProvidersProvider.notifier)
+                                      .selfTestProvider(active.id);
+                                  if (res != null) {
+                                    setLocal(() => feedbackMsg = res.summary);
+                                  }
+                                },
+                          icon: currentState.selfTestingId == active.id
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                              : const Icon(Icons.biotech_outlined, size: 17),
+                          label: Text(
+                            currentState.selfTestingId == active.id
+                                ? '正在自测识图与判卷能力…'
+                                : '一键自测当前模型（识图 + 判卷）',
+                          ),
+                        ),
+                      ),
                     const SizedBox(height: 10),
                     if (active.availableModels.isNotEmpty) ...[
                       Padding(
@@ -527,15 +658,34 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
 
     final modeToggle = SegmentedButton<int>(
       showSelectedIcon: false,
+      style: layout.isCompact
+          ? const ButtonStyle(
+              visualDensity: VisualDensity.compact,
+              padding: WidgetStatePropertyAll(
+                EdgeInsets.symmetric(horizontal: 6),
+              ),
+            )
+          : null,
       segments: [
-        const ButtonSegment(
+        ButtonSegment(
           value: 0,
-          icon: Icon(Icons.description_outlined, size: 17),
-          label: Text('试卷刷题'),
+          icon: layout.isCompact
+              ? null
+              : const Icon(Icons.description_outlined, size: 17),
+          label: const Text('试卷刷题'),
         ),
         ButtonSegment(
           value: 1,
-          icon: const Icon(Icons.bookmark_remove_outlined, size: 17),
+          icon: layout.isCompact
+              ? null
+              : const Icon(Icons.manage_search_rounded, size: 17),
+          label: const Text('题号速查'),
+        ),
+        ButtonSegment(
+          value: 2,
+          icon: layout.isCompact
+              ? null
+              : const Icon(Icons.bookmark_remove_outlined, size: 17),
           label: Text('错题本 (${state.mistakes.length})'),
         ),
       ],
@@ -687,9 +837,11 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
             ),
           ),
         Expanded(
-          child: _modeIndex == 1
-              ? _buildWrongBookView(layout, scheme, state, serverBaseUrl)
-              : _buildPapersWorkspace(layout, scheme, state, serverBaseUrl),
+          child: switch (_modeIndex) {
+            1 => _buildNotebookLookupView(layout, scheme, state, serverBaseUrl),
+            2 => _buildWrongBookView(layout, scheme, state, serverBaseUrl),
+            _ => _buildPapersWorkspace(layout, scheme, state, serverBaseUrl),
+          },
         ),
       ],
     );
@@ -782,7 +934,9 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                 for (final p in state.papers) ...[
                   ChoiceChip(
                     selected: p.id == activePaper?.id,
-                    label: Text('${p.title} · ${p.subject} (${p.questionCount}题)'),
+                    label: Text(
+                      '[${p.displayCode}] ${p.title} · ${p.subject} (${p.questionCount}题)',
+                    ),
                     onSelected: (_) => notifier.openPaper(p.id),
                   ),
                   const SizedBox(width: 8),
@@ -815,6 +969,19 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                     activePaper.answerKeyText.isEmpty ? '添加整卷参考答案' : '查看/改参考答案',
                   ),
                 ),
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: scheme.error,
+                    side: BorderSide(
+                      color: scheme.error.withValues(alpha: 0.45),
+                    ),
+                  ),
+                  onPressed: ref.read(authProvider).isPreviewMode
+                      ? null
+                      : () => _confirmDeletePaper(activePaper),
+                  icon: const Icon(Icons.delete_outline_rounded, size: 16),
+                  label: const Text('删除试卷'),
+                ),
                 for (final q in activePaper.questions)
                   ChoiceChip(
                     visualDensity: VisualDensity.compact,
@@ -822,17 +989,19 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                     avatar: q.latestVerdict == null
                         ? null
                         : Icon(
-                            q.latestVerdict == 'correct'
-                                ? Icons.check_circle
-                                : (q.latestVerdict == 'partial'
-                                    ? Icons.warning_amber_rounded
-                                    : Icons.cancel),
+                            switch (q.latestVerdict) {
+                              'correct' => Icons.check_circle,
+                              'partial' => Icons.warning_amber_rounded,
+                              'solved' => Icons.lightbulb_outline_rounded,
+                              _ => Icons.cancel,
+                            },
                             size: 16,
-                            color: q.latestVerdict == 'correct'
-                                ? Colors.green
-                                : (q.latestVerdict == 'partial'
-                                    ? Colors.orange
-                                    : Colors.red),
+                            color: switch (q.latestVerdict) {
+                              'correct' => Colors.green,
+                              'partial' => Colors.orange,
+                              'solved' => scheme.primary,
+                              _ => Colors.red,
+                            },
                           ),
                     label: Text('第 ${q.questionNo} 题'),
                     onSelected: (_) => notifier.selectQuestion(q.id),
@@ -991,12 +1160,40 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                   ),
                 ),
               ),
-              if (q.isWrongBook)
-                Chip(
-                  visualDensity: VisualDensity.compact,
-                  avatar: const Icon(Icons.bookmark, size: 14, color: Colors.red),
-                  label: const Text('错题本', style: TextStyle(fontSize: 11.5)),
+              ActionChip(
+                visualDensity: VisualDensity.compact,
+                tooltip: '点击复制题号，写在 Notein 或纸上可零 Token 速查',
+                avatar: Icon(Icons.tag_rounded, size: 14, color: scheme.primary),
+                label: Text(
+                  '#${q.displayCode}',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: scheme.primary,
+                  ),
                 ),
+                onPressed: () => _copyQuestionCode(q.displayCode),
+              ),
+              const SizedBox(width: 6),
+              IconButton(
+                tooltip: q.isWrongBook ? '移出错题本' : '加入错题本',
+                visualDensity: VisualDensity.compact,
+                onPressed: ref.read(authProvider).isPreviewMode
+                    ? null
+                    : () => ref
+                        .read(examsProvider.notifier)
+                        .updateQuestionMastery(
+                          q.id,
+                          isWrongBook: !q.isWrongBook,
+                        ),
+                icon: Icon(
+                  q.isWrongBook
+                      ? Icons.bookmark_rounded
+                      : Icons.bookmark_add_outlined,
+                  size: 20,
+                  color: q.isWrongBook ? Colors.red : scheme.onSurfaceVariant,
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 10),
@@ -1029,7 +1226,7 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
           ],
           if (q.ocrMarkdown.isNotEmpty) ...[
             Text(
-              '题干识别文本',
+              '题干识别文本（离线 KaTeX 渲染）',
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
@@ -1044,9 +1241,10 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                 color: scheme.surfaceContainerLow,
                 borderRadius: BorderRadius.circular(12),
               ),
-              child: SelectableText(
-                q.ocrMarkdown,
-                style: const TextStyle(fontSize: 14, height: 1.55),
+              child: ExamMathMarkdownView(
+                markdown: q.ocrMarkdown,
+                backgroundColor: scheme.surfaceContainerLow,
+                fontSize: 14.5,
               ),
             ),
             const SizedBox(height: 12),
@@ -1095,7 +1293,7 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Answer Submission Card
+        // Answer Submission & Direct AI Solve Card
         ShiyiSurfaceCard(
           isReadingSurface: true,
           padding: const EdgeInsets.all(18),
@@ -1107,152 +1305,166 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                   Icon(Icons.auto_awesome_outlined,
                       size: 19, color: scheme.primary),
                   const SizedBox(width: 8),
-                  const Expanded(
+                  Expanded(
                     child: Text(
-                      '手写作答与 AI 分步批改',
-                      style:
-                          TextStyle(fontWeight: FontWeight.w700, fontSize: 15),
+                      _answerMode == 0
+                          ? '手写作答与 AI 分步批改'
+                          : 'AI 直接解答本题（无需手写）',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 15,
+                      ),
                     ),
                   ),
-                  DropdownButton<double>(
-                    value: _maxScore,
-                    underline: const SizedBox.shrink(),
-                    items: const [
-                      DropdownMenuItem(value: 5.0, child: Text('满分 5')),
-                      DropdownMenuItem(value: 10.0, child: Text('满分 10')),
-                      DropdownMenuItem(value: 12.0, child: Text('满分 12')),
-                      DropdownMenuItem(value: 15.0, child: Text('满分 15')),
-                      DropdownMenuItem(value: 20.0, child: Text('满分 20')),
-                    ],
-                    onChanged: (v) {
-                      if (v != null) setState(() => _maxScore = v);
-                    },
-                  ),
+                  if (_answerMode == 0)
+                    DropdownButton<double>(
+                      value: _maxScore,
+                      underline: const SizedBox.shrink(),
+                      items: const [
+                        DropdownMenuItem(value: 5.0, child: Text('满分 5')),
+                        DropdownMenuItem(value: 10.0, child: Text('满分 10')),
+                        DropdownMenuItem(value: 12.0, child: Text('满分 12')),
+                        DropdownMenuItem(value: 15.0, child: Text('满分 15')),
+                        DropdownMenuItem(value: 20.0, child: Text('满分 20')),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setState(() => _maxScore = v);
+                      },
+                    ),
                 ],
               ),
               const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 6,
-                children: [
-                  if (!kIsWeb)
-                    FilledButton.tonalIcon(
-                      onPressed: state.grading
-                          ? null
-                          : () => _pickAnswerPhoto(fromCamera: true),
-                      icon: const Icon(Icons.photo_camera_outlined, size: 17),
-                      label: const Text('拍手写作答'),
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<int>(
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(
+                      value: 0,
+                      icon: Icon(Icons.grading_rounded, size: 16),
+                      label: Text('手写作答批改'),
                     ),
-                  OutlinedButton.icon(
-                    onPressed: state.grading
-                        ? null
-                        : () => _pickAnswerPhoto(fromCamera: false),
-                    icon: const Icon(Icons.image_outlined, size: 17),
-                    label: Text(
-                      _answerPhotos.isEmpty
-                          ? '选择作答照片'
-                          : '已选 ${_answerPhotos.length} 张照片',
+                    ButtonSegment(
+                      value: 1,
+                      icon: Icon(Icons.lightbulb_outline_rounded, size: 16),
+                      label: Text('AI 直接解答'),
                     ),
-                  ),
-                ],
+                  ],
+                  selected: {_answerMode},
+                  onSelectionChanged: (s) =>
+                      setState(() => _answerMode = s.first),
+                ),
               ),
-              if (_answerPhotos.isNotEmpty) ...[
-                const SizedBox(height: 8),
+              const SizedBox(height: 12),
+              if (_answerMode == 0) ...[
                 Wrap(
-                  spacing: 6,
+                  spacing: 8,
                   runSpacing: 6,
                   children: [
-                    for (int i = 0; i < _answerPhotos.length; i++)
-                      InputChip(
-                        label: Text(_answerPhotos[i].$1),
-                        onDeleted: () =>
-                            setState(() => _answerPhotos.removeAt(i)),
+                    if (!kIsWeb)
+                      FilledButton.tonalIcon(
+                        onPressed: state.grading
+                            ? null
+                            : () => _pickAnswerPhoto(fromCamera: true),
+                        icon: const Icon(Icons.photo_camera_outlined, size: 17),
+                        label: const Text('拍手写作答'),
                       ),
+                    OutlinedButton.icon(
+                      onPressed: state.grading
+                          ? null
+                          : () => _pickAnswerPhoto(fromCamera: false),
+                      icon: const Icon(Icons.photo_library_outlined, size: 17),
+                      label: Text(
+                        _answerPhotos.isEmpty
+                            ? (kIsWeb ? '选择作答图片' : '相册选作答图')
+                            : '已选 ${_answerPhotos.length} 张照片',
+                      ),
+                    ),
                   ],
+                ),
+                if (_answerPhotos.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (int i = 0; i < _answerPhotos.length; i++)
+                        InputChip(
+                          label: Text(_answerPhotos[i].$1),
+                          onDeleted: () =>
+                              setState(() => _answerPhotos.removeAt(i)),
+                        ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _answerTextCtrl,
+                  minLines: 2,
+                  maxLines: 5,
+                  decoration: const InputDecoration(
+                    border: OutlineInputBorder(),
+                    labelText: '文字作答或手写补充说明（客观题/推导思路可直接输入）',
+                  ),
+                ),
+              ] else ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: scheme.primaryContainer.withValues(alpha: 0.35),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Text(
+                    '无需手写作答！直接将本题扫描图发送给 AI，获取完整分步推导、KaTeX 公式详解、继续追问与一键制卡。',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: scheme.onSurface,
+                      height: 1.45,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _solvePromptCtrl,
+                  minLines: 2,
+                  maxLines: 4,
+                  decoration: const InputDecoration(
+                    border: OutlineInputBorder(),
+                    labelText: '补充要求或卡壳点（可选，留空直接完整解答）',
+                    hintText: '例如：请重点讲清换元步骤，或只提示第一步思路',
+                  ),
                 ),
               ],
               const SizedBox(height: 10),
-              TextField(
-                controller: _answerTextCtrl,
-                minLines: 2,
-                maxLines: 5,
-                decoration: const InputDecoration(
-                  border: OutlineInputBorder(),
-                  labelText: '文字作答或手写补充说明（客观题/推导思路可直接输入）',
-                ),
-              ),
-              const SizedBox(height: 10),
-              Builder(
-                builder: (context) {
-                  final activeAi = ref.watch(aiProvidersProvider).defaultProvider;
-                  return InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: _showAiModelPickerSheet,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: scheme.surfaceContainerLow,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: scheme.outlineVariant.withValues(alpha: 0.7),
-                        ),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            Icons.smart_toy_outlined,
-                            size: 17,
-                            color: scheme.primary,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              activeAi == null
-                                  ? '未配置 AI 接口（点击前往配置）'
-                                  : '判卷模型：${activeAi.name} · ${activeAi.gradeModel}',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 12.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          Text(
-                            activeAi == null ? '去配置' : '切换',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: scheme.primary,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          Icon(
-                            Icons.chevron_right_rounded,
-                            size: 18,
-                            color: scheme.primary,
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
+              _buildAiModelSelectorStrip(scheme),
               const SizedBox(height: 12),
               SizedBox(
                 width: double.infinity,
                 child: FilledButton.icon(
-                  onPressed: state.grading ? null : () => _submitGrade(q),
+                  onPressed: state.grading
+                      ? null
+                      : () => _answerMode == 0
+                          ? _submitGrade(q)
+                          : _submitDirectSolve(q),
                   icon: state.grading
                       ? const SizedBox(
                           width: 16,
                           height: 16,
                           child: CircularProgressIndicator(strokeWidth: 2),
                         )
-                      : const Icon(Icons.grading_rounded),
-                  label: Text(state.grading ? 'AI 正在逐步骤审阅推导…' : '提交 AI 分步批改'),
+                      : Icon(
+                          _answerMode == 0
+                              ? Icons.grading_rounded
+                              : Icons.auto_awesome_rounded,
+                        ),
+                  label: Text(
+                    state.grading
+                        ? (_answerMode == 0
+                            ? 'AI 正在逐步骤审阅推导…'
+                            : 'AI 正在审题并生成分步详解…')
+                        : (_answerMode == 0 ? '提交 AI 分步批改' : 'AI 直接解答本题'),
+                  ),
                 ),
               ),
             ],
@@ -1273,6 +1485,52 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
     );
   }
 
+  Widget _buildAiModelSelectorStrip(ColorScheme scheme) {
+    final activeAi = ref.watch(aiProvidersProvider).defaultProvider;
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: _showAiModelPickerSheet,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: scheme.outlineVariant.withValues(alpha: 0.7),
+          ),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.smart_toy_outlined, size: 17, color: scheme.primary),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                activeAi == null
+                    ? '未配置 AI 接口（点击前往配置）'
+                    : '当前模型：${activeAi.name} · ${activeAi.gradeModel}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            Text(
+              activeAi == null ? '去配置' : '切换 / 自测',
+              style: TextStyle(
+                fontSize: 12,
+                color: scheme.primary,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            Icon(Icons.chevron_right_rounded, size: 18, color: scheme.primary),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildAttemptReportCard(
     ColorScheme scheme,
     ExamsState state,
@@ -1280,15 +1538,21 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
     ExamAttemptModel attempt,
     String serverBaseUrl,
   ) {
+    final isSolved = attempt.verdict == 'solved';
     final verdictColor = switch (attempt.verdict) {
       'correct' => Colors.green.shade700,
       'partial' => Colors.orange.shade800,
+      'solved' => scheme.primary,
       _ => Colors.red.shade700,
     };
     final verdictLabel = switch (attempt.verdict) {
-      'correct' => '作答正确',
-      'partial' => '部分正确',
-      _ => '存在错误',
+      'correct' =>
+        '作答正确 · ${attempt.score.toStringAsFixed(1)} / ${attempt.maxScore.toStringAsFixed(0)} 分',
+      'partial' =>
+        '部分正确 · ${attempt.score.toStringAsFixed(1)} / ${attempt.maxScore.toStringAsFixed(0)} 分',
+      'solved' => 'AI 直接解答',
+      _ =>
+        '存在错误 · ${attempt.score.toStringAsFixed(1)} / ${attempt.maxScore.toStringAsFixed(0)} 分',
     };
 
     return ShiyiSurfaceCard(
@@ -1297,7 +1561,7 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Score & Verdict Header
+          // Score & Verdict Header + Native Action Buttons
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -1314,7 +1578,7 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                   borderRadius: BorderRadius.circular(10),
                 ),
                 child: Text(
-                  '$verdictLabel · ${attempt.score.toStringAsFixed(1)} / ${attempt.maxScore.toStringAsFixed(0)} 分',
+                  verdictLabel,
                   style: TextStyle(
                     fontWeight: FontWeight.w700,
                     color: verdictColor,
@@ -1343,15 +1607,16 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                   q.linkedFlashcardNoteId != null ? '再生成一张闪卡' : '一键生成拾遗闪卡',
                 ),
               ),
+              if (!isSolved && attempt.aiTranscribedAnswer.isNotEmpty)
+                TextButton.icon(
+                  onPressed: state.grading
+                      ? null
+                      : () => _showCorrectionRegradeDialog(q, attempt),
+                  icon: const Icon(Icons.edit_note_rounded, size: 16),
+                  label: const Text('识别有误？纠偏重判'),
+                ),
             ],
           ),
-          if (attempt.summary.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            Text(
-              attempt.summary,
-              style: const TextStyle(fontSize: 14, height: 1.5),
-            ),
-          ],
           if (attempt.mistakeTags.isNotEmpty) ...[
             const SizedBox(height: 8),
             Wrap(
@@ -1367,92 +1632,14 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
             ),
           ],
 
-          // Stage 1 Anti-Hallucination Transcribed Answer + Correction Re-Grade
-          if (attempt.aiTranscribedAnswer.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: scheme.surfaceContainerLow,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: scheme.outlineVariant.withValues(alpha: 0.7),
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          'AI 读取到的手写作答（防幻觉核对）',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                      TextButton.icon(
-                        onPressed: state.grading
-                            ? null
-                            : () => _showCorrectionRegradeDialog(q, attempt),
-                        icon: const Icon(Icons.edit_note_rounded, size: 16),
-                        label: const Text('识别有误？纠偏重判'),
-                      ),
-                    ],
-                  ),
-                  SelectableText(
-                    attempt.aiTranscribedAnswer,
-                    style: TextStyle(
-                      fontSize: 13,
-                      color: scheme.onSurfaceVariant,
-                      height: 1.45,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
+          // Unified Offline KaTeX + Markdown Report (Summary, Transcribed Answer, Steps, Solution, Followups)
+          const SizedBox(height: 10),
+          ExamAttemptMathBody(
+            attempt: attempt,
+            backgroundColor: scheme.surface,
+          ),
 
-          // Stage 2 Step-by-Step Analysis Cards
-          if (attempt.stepsAnalysis.isNotEmpty) ...[
-            const SizedBox(height: 14),
-            const Text(
-              '逐步骤推导批注',
-              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
-            ),
-            const SizedBox(height: 8),
-            for (final step in attempt.stepsAnalysis) ...[
-              _StepAnalysisTile(step: step),
-              const SizedBox(height: 8),
-            ],
-          ],
-
-          // Standard Solution
-          if (attempt.standardSolutionMd.isNotEmpty) ...[
-            const SizedBox(height: 10),
-            const Text(
-              '规范标准解答',
-              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
-            ),
-            const SizedBox(height: 6),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: scheme.primaryContainer.withValues(alpha: 0.3),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: SelectableText(
-                attempt.standardSolutionMd,
-                style: const TextStyle(fontSize: 13.5, height: 1.55),
-              ),
-            ),
-          ],
-
-          // Contextual Follow-up Q&A
+          // Contextual Follow-up Q&A Input
           const SizedBox(height: 14),
           const Divider(),
           const SizedBox(height: 6),
@@ -1460,39 +1647,6 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
             '针对本题继续追问 AI 助教',
             style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
           ),
-          if (attempt.followups.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            for (final msg in attempt.followups)
-              Container(
-                width: double.infinity,
-                margin: const EdgeInsets.only(bottom: 8),
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: msg.role == 'user'
-                      ? scheme.primaryContainer.withValues(alpha: 0.45)
-                      : scheme.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      msg.role == 'user' ? '我的追问' : 'AI 助教解答',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                        color: scheme.primary,
-                      ),
-                    ),
-                    const SizedBox(height: 3),
-                    SelectableText(
-                      msg.content,
-                      style: const TextStyle(fontSize: 13, height: 1.5),
-                    ),
-                  ],
-                ),
-              ),
-          ],
           const SizedBox(height: 8),
           Row(
             children: [
@@ -1537,6 +1691,295 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildNotebookLookupView(
+    AdaptiveLayoutInfo layout,
+    ColorScheme scheme,
+    ExamsState state,
+    String serverBaseUrl,
+  ) {
+    final lookup = state.lastLookup;
+    final catalog = state.catalog;
+
+    return ListView(
+      padding: EdgeInsets.fromLTRB(
+        layout.horizontalPadding,
+        0,
+        layout.horizontalPadding,
+        104,
+      ),
+      children: [
+        ShiyiSurfaceCard(
+          isReadingSurface: true,
+          padding: const EdgeInsets.all(18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.manage_search_rounded,
+                      size: 20, color: scheme.primary),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      '题号速查 · 线下 / Notein 低 Token 解答',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 15.5,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '在 Notein 或纸上做题时记下题号（如 #2DF-1），回来输入题号或上传 Notein 截图。系统先通过本地索引精准定位单题与对应答案切片，绝不遍历整份题库，大幅节省 Token。',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: scheme.onSurfaceVariant,
+                  height: 1.5,
+                ),
+              ),
+              if (catalog.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  '快速选择已有题号（共 ${catalog.length} 题）：',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final item in catalog.take(24)) ...[
+                        ActionChip(
+                          visualDensity: VisualDensity.compact,
+                          avatar: Icon(
+                            Icons.tag_rounded,
+                            size: 14,
+                            color: scheme.primary,
+                          ),
+                          label: Text(
+                            '#${item.questionCode} · ${item.subject} 第${item.questionNo}题',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          onPressed: () {
+                            final cur = _lookupQueryCtrl.text.trim();
+                            final tag = '#${item.questionCode}';
+                            if (cur.isEmpty) {
+                              _lookupQueryCtrl.text = '$tag ';
+                            } else if (!cur.contains(item.questionCode)) {
+                              _lookupQueryCtrl.text = '$tag $cur';
+                            }
+                            setState(() {});
+                          },
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 10),
+              TextField(
+                controller: _lookupQueryCtrl,
+                minLines: 2,
+                maxLines: 4,
+                decoration: const InputDecoration(
+                  border: OutlineInputBorder(),
+                  labelText: '题号编码 / 关键词 / 线下作答补充',
+                  hintText: '例如：#2DF-1 我的结果是 (e^2)/4，帮我检查哪里错了（或仅填 #2DF-1 直接求解）',
+                ),
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  if (!kIsWeb)
+                    FilledButton.tonalIcon(
+                      onPressed: state.lookupLoading
+                          ? null
+                          : () => _pickImagesInto(
+                                _lookupPhotos,
+                                fromCamera: false,
+                                prefix: 'notein',
+                              ),
+                      icon: const Icon(Icons.photo_library_outlined, size: 17),
+                      label: Text(
+                        _lookupPhotos.isEmpty
+                            ? '相册选 Notein 截图'
+                            : '已选 ${_lookupPhotos.length} 张图',
+                      ),
+                    ),
+                  if (!kIsWeb)
+                    OutlinedButton.icon(
+                      onPressed: state.lookupLoading
+                          ? null
+                          : () => _pickImagesInto(
+                                _lookupPhotos,
+                                fromCamera: true,
+                                prefix: 'notein',
+                              ),
+                      icon: const Icon(Icons.photo_camera_outlined, size: 17),
+                      label: const Text('拍纸面草稿'),
+                    ),
+                  if (kIsWeb)
+                    FilledButton.tonalIcon(
+                      onPressed: state.lookupLoading
+                          ? null
+                          : () => _pickImagesInto(
+                                _lookupPhotos,
+                                fromCamera: false,
+                                prefix: 'notein',
+                              ),
+                      icon: const Icon(Icons.image_outlined, size: 17),
+                      label: Text(
+                        _lookupPhotos.isEmpty
+                            ? '上传 Notein / 线下作答截图'
+                            : '已选 ${_lookupPhotos.length} 张图',
+                      ),
+                    ),
+                ],
+              ),
+              if (_lookupPhotos.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (int i = 0; i < _lookupPhotos.length; i++)
+                      InputChip(
+                        label: Text(_lookupPhotos[i].$1),
+                        onDeleted: () =>
+                            setState(() => _lookupPhotos.removeAt(i)),
+                      ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<String>(
+                  showSelectedIcon: false,
+                  segments: const [
+                    ButtonSegment(
+                      value: 'grade',
+                      icon: Icon(Icons.grading_rounded, size: 16),
+                      label: Text('核对我的作答并批改'),
+                    ),
+                    ButtonSegment(
+                      value: 'solve',
+                      icon: Icon(Icons.lightbulb_outline_rounded, size: 16),
+                      label: Text('直接给出单题详解'),
+                    ),
+                  ],
+                  selected: {_lookupMode},
+                  onSelectionChanged: (s) =>
+                      setState(() => _lookupMode = s.first),
+                ),
+              ),
+              const SizedBox(height: 4),
+              SwitchListTile(
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: const Text('联动 Obsidian 笔记要点'),
+                subtitle: const Text('零 Token 本地检索最相关的 1~2 段笔记片段辅助解答'),
+                value: _lookupIncludeNotes,
+                onChanged: (v) => setState(() => _lookupIncludeNotes = v),
+              ),
+              const SizedBox(height: 6),
+              _buildAiModelSelectorStrip(scheme),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  onPressed: state.lookupLoading ? null : _submitNotebookLookup,
+                  icon: state.lookupLoading
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.bolt_rounded),
+                  label: Text(
+                    state.lookupLoading
+                        ? '正在低 Token 定向定位并解答…'
+                        : '定向定位单题并让 AI 解答',
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (lookup != null) ...[
+          const SizedBox(height: 14),
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: Colors.green.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: Colors.green.withValues(alpha: 0.35)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(Icons.savings_outlined,
+                        size: 18, color: Colors.green.shade700),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        lookup.tokenSavingsNote,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.green.shade800,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                if (lookup.referencedNotes.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      for (final title in lookup.referencedNotes)
+                        Chip(
+                          visualDensity: VisualDensity.compact,
+                          avatar: const Icon(Icons.menu_book_outlined, size: 14),
+                          label: Text(
+                            '引用笔记：$title',
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          _buildQuestionScanPane(scheme, lookup.matchedQuestion, serverBaseUrl),
+          const SizedBox(height: 12),
+          _buildAttemptReportCard(
+            scheme,
+            state,
+            lookup.matchedQuestion,
+            lookup.matchedQuestion.attempts.firstOrNull ?? lookup.attempt,
+            serverBaseUrl,
+          ),
+        ],
+      ],
     );
   }
 
@@ -1681,7 +2124,7 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              '${m.subject} · 第 ${m.questionNo} 题',
+                              '#${m.displayCode} · ${m.subject} · 第 ${m.questionNo} 题',
                               style: const TextStyle(
                                 fontWeight: FontWeight.w700,
                                 fontSize: 15,
@@ -1748,7 +2191,7 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                   if (m.ocrMarkdown.isNotEmpty) ...[
                     const SizedBox(height: 8),
                     Text(
-                      m.ocrMarkdown,
+                      cleanLatexPreview(m.ocrMarkdown),
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -1829,66 +2272,6 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
             const SizedBox(height: 12),
           ],
       ],
-    );
-  }
-}
-
-class _StepAnalysisTile extends StatelessWidget {
-  const _StepAnalysisTile({required this.step});
-  final StepAnalysisModel step;
-
-  @override
-  Widget build(BuildContext context) {
-    final (icon, color) = switch (step.status) {
-      'correct' => (Icons.check_circle_rounded, Colors.green.shade700),
-      'warning' => (Icons.warning_amber_rounded, Colors.orange.shade800),
-      _ => (Icons.cancel_rounded, Colors.red.shade700),
-    };
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withValues(alpha: 0.3)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, color: color, size: 20),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  step.step,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w700,
-                    fontSize: 13.5,
-                    color: color,
-                  ),
-                ),
-                if (step.studentWork.isNotEmpty) ...[
-                  const SizedBox(height: 3),
-                  Text(
-                    '作答：${step.studentWork}',
-                    style: const TextStyle(fontSize: 12.5),
-                  ),
-                ],
-                if (step.comment.isNotEmpty) ...[
-                  const SizedBox(height: 3),
-                  Text(
-                    step.comment,
-                    style: const TextStyle(fontSize: 13, height: 1.45),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

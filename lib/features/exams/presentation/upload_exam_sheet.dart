@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -14,7 +15,8 @@ Future<ExamPaperDetailModel?> showUploadExamSheet(BuildContext context) async {
     useRootNavigator: true,
     isScrollControlled: true,
     useSafeArea: true,
-    showDragHandle: true,
+    isDismissible: false,
+    enableDrag: false,
     builder: (_) => const _UploadExamSheet(),
   );
 }
@@ -32,6 +34,9 @@ class _UploadExamSheetState extends ConsumerState<_UploadExamSheet> {
   final _answerKeyCtrl = TextEditingController();
   final List<(String filename, Uint8List bytes)> _files = [];
   bool _uploading = false;
+  int _sentBytes = 0;
+  int _totalBytes = 0;
+  CancelToken? _cancelToken;
   String? _error;
 
   static const _subjectPresets = [
@@ -44,34 +49,137 @@ class _UploadExamSheetState extends ConsumerState<_UploadExamSheet> {
     '考研政治',
   ];
 
+  static const _allowedSuffixes = [
+    '.pdf',
+    '.jpg',
+    '.jpeg',
+    '.png',
+    '.webp',
+    '.bmp',
+    '.gif',
+  ];
+
+  bool get _isAndroidNative =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
   @override
   void dispose() {
+    _cancelToken?.cancel();
     _titleCtrl.dispose();
     _subjectCtrl.dispose();
     _answerKeyCtrl.dispose();
     super.dispose();
   }
 
+  String _formatBytes(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  bool _isSupportedFile(String name, Uint8List bytes) {
+    final lower = name.toLowerCase();
+    if (_allowedSuffixes.any(lower.endsWith)) return true;
+    // Sniff magic bytes for PDF / JPEG / PNG / WebP in case Android SAF omits extension
+    if (bytes.length >= 5 &&
+        bytes[0] == 0x25 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x44 &&
+        bytes[3] == 0x46 &&
+        bytes[4] == 0x2D) {
+      return true; // %PDF-
+    }
+    if (bytes.length >= 3 &&
+        bytes[0] == 0xFF &&
+        bytes[1] == 0xD8 &&
+        bytes[2] == 0xFF) {
+      return true; // JPEG
+    }
+    if (bytes.length >= 4 &&
+        bytes[0] == 0x89 &&
+        bytes[1] == 0x50 &&
+        bytes[2] == 0x4E &&
+        bytes[3] == 0x47) {
+      return true; // PNG
+    }
+    if (bytes.length >= 12 &&
+        bytes[0] == 0x52 &&
+        bytes[1] == 0x49 &&
+        bytes[2] == 0x46 &&
+        bytes[3] == 0x46 &&
+        bytes[8] == 0x57 &&
+        bytes[9] == 0x45 &&
+        bytes[10] == 0x42 &&
+        bytes[11] == 0x50) {
+      return true; // RIFF....WEBP
+    }
+    return false;
+  }
+
+  Future<void> _pickGalleryImages() async {
+    setState(() => _error = null);
+    try {
+      final picker = ImagePicker();
+      final shots = await picker.pickMultiImage(imageQuality: 92);
+      if (shots.isEmpty) return;
+      for (final img in shots) {
+        final bytes = await img.readAsBytes();
+        if (bytes.isNotEmpty) {
+          final fname = img.name.isNotEmpty
+              ? img.name
+              : 'gallery_page_${_files.length + 1}.jpg';
+          _files.add((fname, bytes));
+        }
+      }
+      if (_titleCtrl.text.trim().isEmpty && _files.isNotEmpty) {
+        _titleCtrl.text =
+            '相册试卷 ${DateTime.now().month}月${DateTime.now().day}日';
+      }
+      if (mounted) setState(() {});
+    } catch (e) {
+      if (mounted) setState(() => _error = '打开相册选图失败：$e');
+    }
+  }
+
   Future<void> _pickFiles() async {
     setState(() => _error = null);
     try {
+      // Android SAF with FileType.custom hides/grays out PDFs and images on many OEMs
+      // (e.g. HyperOS / Android 14-17). Use FileType.any on Android and validate locally.
       final picked = await FilePicker.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: const ['pdf', 'jpg', 'jpeg', 'png', 'webp'],
+        type: _isAndroidNative ? FileType.any : FileType.custom,
+        allowedExtensions: _isAndroidNative
+            ? null
+            : const ['pdf', 'jpg', 'jpeg', 'png', 'webp'],
       );
       if (picked.isEmpty) return;
+      final rejected = <String>[];
+      int added = 0;
       for (final f in picked) {
         final bytes = await f.readAsBytes();
-        if (bytes.isNotEmpty) {
-          _files.add((f.name, bytes));
+        if (bytes.isEmpty) continue;
+        if (!_isSupportedFile(f.name, bytes)) {
+          rejected.add(f.name);
+          continue;
         }
+        _files.add((f.name, bytes));
+        added++;
       }
       if (_titleCtrl.text.trim().isEmpty && _files.isNotEmpty) {
         _titleCtrl.text = _files.first.$1.replaceAll(RegExp(r'\.[^.]+$'), '');
       }
-      setState(() {});
+      if (mounted) {
+        setState(() {
+          if (added == 0 && rejected.isNotEmpty) {
+            _error =
+                '不支持的文件格式（${rejected.join('、')}），请选择 PDF 或 JPG/PNG/WebP 图片';
+          } else if (rejected.isNotEmpty) {
+            _error = '已跳过不支持的文件：${rejected.join('、')}';
+          }
+        });
+      }
     } catch (e) {
-      setState(() => _error = '选择文件失败：$e');
+      if (mounted) setState(() => _error = '选择文件失败：$e');
     }
   }
 
@@ -90,19 +198,24 @@ class _UploadExamSheetState extends ConsumerState<_UploadExamSheet> {
       if (_titleCtrl.text.trim().isEmpty) {
         _titleCtrl.text = '拍照试卷 ${DateTime.now().month}月${DateTime.now().day}日';
       }
-      setState(() {});
+      if (mounted) setState(() {});
     } catch (e) {
-      setState(() => _error = '调起相机失败：$e');
+      if (mounted) setState(() => _error = '调起相机失败：$e');
     }
   }
 
   Future<void> _submit() async {
     if (_files.isEmpty) {
-      setState(() => _error = '请先选择扫描件 PDF 或拍摄试卷照片');
+      setState(() => _error = '请先从相册选图、选择 PDF 文件或拍摄试卷照片');
       return;
     }
+    final total = _files.fold<int>(0, (sum, f) => sum + f.$2.length);
+    final cancelToken = CancelToken();
     setState(() {
       _uploading = true;
+      _sentBytes = 0;
+      _totalBytes = total;
+      _cancelToken = cancelToken;
       _error = null;
     });
     final created = await ref.read(examsProvider.notifier).uploadPaper(
@@ -114,14 +227,25 @@ class _UploadExamSheetState extends ConsumerState<_UploadExamSheet> {
               : _subjectCtrl.text.trim(),
           answerKeyText: _answerKeyCtrl.text.trim(),
           files: _files,
+          cancelToken: cancelToken,
+          onSendProgress: (sent, tot) {
+            if (!mounted) return;
+            setState(() {
+              _sentBytes = sent;
+              _totalBytes = tot > 0 ? tot : total;
+            });
+          },
         );
     if (!mounted) return;
-    setState(() => _uploading = false);
+    setState(() {
+      _uploading = false;
+      _cancelToken = null;
+    });
     if (created != null) {
       Navigator.of(context).pop(created);
     } else {
       setState(
-        () => _error = ref.read(examsProvider).errorMessage ?? '上传失败',
+        () => _error = ref.read(examsProvider).errorMessage ?? '上传失败，请稍后重试',
       );
     }
   }
@@ -130,161 +254,254 @@ class _UploadExamSheetState extends ConsumerState<_UploadExamSheet> {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final isPreview = ref.watch(authProvider).isPreviewMode;
+    final totalSize = _files.fold<int>(0, (sum, f) => sum + f.$2.length);
+    final uploadRatio =
+        _totalBytes > 0 ? (_sentBytes / _totalBytes).clamp(0.0, 1.0) : 0.0;
+    final isProcessingOnServer = _uploading && uploadRatio >= 0.99;
 
-    return Padding(
-      padding: EdgeInsets.only(
-        bottom: MediaQuery.of(context).viewInsets.bottom,
-      ),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.of(context).size.height * 0.88,
+    return PopScope(
+      canPop: !_uploading,
+      child: Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.of(context).viewInsets.bottom,
         ),
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
-          children: [
-            Row(
-              children: [
-                const Expanded(
-                  child: Text(
-                    '上传纸质试卷（PDF / 扫描拍照）',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-                  ),
-                ),
-                TextButton.icon(
-                  onPressed: _uploading
-                      ? null
-                      : () async {
-                          Navigator.of(context).pop();
-                          await ref.read(examsProvider.notifier).seedDemoExam();
-                        },
-                  icon: const Icon(Icons.auto_awesome_outlined, size: 17),
-                  label: const Text('演示卷'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            if (isPreview) ...[
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                decoration: BoxDecoration(
-                  color: scheme.secondaryContainer,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(
-                  '离线预览模式 · 登录后可上传试卷并保存记录',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: scheme.onSecondaryContainer,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 10),
-            ],
-            if (_error != null) ...[
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: scheme.errorContainer,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(
-                  _error!,
-                  style:
-                      TextStyle(color: scheme.onErrorContainer, fontSize: 12.5),
-                ),
-              ),
-              const SizedBox(height: 10),
-            ],
-            Row(
-              children: [
-                Expanded(
-                  child: FilledButton.tonalIcon(
-                    onPressed: _uploading ? null : _pickFiles,
-                    icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
-                    label: const Text('选 PDF / 图片'),
-                  ),
-                ),
-                if (!kIsWeb) ...[
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: OutlinedButton.icon(
-                      onPressed: _uploading ? null : _takePhoto,
-                      icon: const Icon(Icons.photo_camera_outlined, size: 18),
-                      label: const Text('拍照添加'),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(context).size.height * 0.90,
+          ),
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+            children: [
+              Row(
+                children: [
+                  const Expanded(
+                    child: Text(
+                      '上传纸质试卷（PDF / 相册 / 拍照）',
+                      style:
+                          TextStyle(fontSize: 17.5, fontWeight: FontWeight.w700),
                     ),
                   ),
+                  TextButton.icon(
+                    onPressed: _uploading
+                        ? null
+                        : () async {
+                            Navigator.of(context).pop();
+                            await ref
+                                .read(examsProvider.notifier)
+                                .seedDemoExam();
+                          },
+                    icon: const Icon(Icons.auto_awesome_outlined, size: 17),
+                    label: const Text('演示卷'),
+                  ),
+                  IconButton(
+                    tooltip: '关闭',
+                    onPressed:
+                        _uploading ? null : () => Navigator.of(context).pop(),
+                    icon: const Icon(Icons.close_rounded, size: 20),
+                  ),
                 ],
+              ),
+              const SizedBox(height: 8),
+              if (isPreview) ...[
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: scheme.secondaryContainer,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    '离线预览模式 · 登录后可上传试卷并保存记录',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: scheme.onSecondaryContainer,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
               ],
-            ),
-            if (_files.isNotEmpty) ...[
+              if (_error != null) ...[
+                Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: scheme.errorContainer,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    _error!,
+                    style: TextStyle(
+                      color: scheme.onErrorContainer,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
+              if (!kIsWeb) ...[
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.tonalIcon(
+                        onPressed: _uploading ? null : _pickGalleryImages,
+                        icon: const Icon(Icons.photo_library_outlined, size: 18),
+                        label: const Text('相册选图'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: _uploading ? null : _takePhoto,
+                        icon: const Icon(Icons.photo_camera_outlined, size: 18),
+                        label: const Text('拍照添加'),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: _uploading ? null : _pickFiles,
+                  icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
+                  label: const Text('从文件管理器选 PDF / 图片'),
+                ),
+              ] else
+                FilledButton.tonalIcon(
+                  onPressed: _uploading ? null : _pickFiles,
+                  icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
+                  label: const Text('选择试卷 PDF / 图片（支持多选）'),
+                ),
+              if (_files.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  '已选 ${_files.length} 个文件 · 共 ${_formatBytes(totalSize)}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: scheme.primary,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (int i = 0; i < _files.length; i++)
+                      InputChip(
+                        label: Text(
+                          '${_files[i].$1} (${_formatBytes(_files[i].$2.length)})',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        onDeleted: _uploading
+                            ? null
+                            : () => setState(() => _files.removeAt(i)),
+                      ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 12),
+              TextField(
+                controller: _titleCtrl,
+                enabled: !_uploading,
+                decoration: const InputDecoration(
+                  labelText: '试卷名称',
+                  hintText: '例如：2025 秋高等数学期末真题 A 卷',
+                ),
+              ),
               const SizedBox(height: 10),
+              TextField(
+                controller: _subjectCtrl,
+                enabled: !_uploading,
+                decoration: const InputDecoration(labelText: '所属课程 / 学科'),
+              ),
+              const SizedBox(height: 8),
               Wrap(
                 spacing: 6,
-                runSpacing: 6,
+                runSpacing: 4,
                 children: [
-                  for (int i = 0; i < _files.length; i++)
-                    InputChip(
-                      label: Text(_files[i].$1, overflow: TextOverflow.ellipsis),
-                      onDeleted: _uploading
+                  for (final sub in _subjectPresets)
+                    ActionChip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text(sub, style: const TextStyle(fontSize: 12)),
+                      onPressed: _uploading
                           ? null
-                          : () => setState(() => _files.removeAt(i)),
+                          : () => setState(() => _subjectCtrl.text = sub),
                     ),
                 ],
               ),
-            ],
-            const SizedBox(height: 12),
-            TextField(
-              controller: _titleCtrl,
-              decoration: const InputDecoration(
-                labelText: '试卷名称',
-                hintText: '例如：2025 秋高等数学期末真题 A 卷',
+              const SizedBox(height: 12),
+              TextField(
+                controller: _answerKeyCtrl,
+                enabled: !_uploading,
+                minLines: 2,
+                maxLines: 5,
+                decoration: const InputDecoration(
+                  labelText: '整卷参考答案 / 评分标准（可选，强烈推荐）',
+                  hintText: '可粘贴文字或公式参考答案，AI 判卷/解答时将优先以此作为依据',
+                ),
               ),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: _subjectCtrl,
-              decoration: const InputDecoration(labelText: '所属课程 / 学科'),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 4,
-              children: [
-                for (final sub in _subjectPresets)
-                  ActionChip(
-                    visualDensity: VisualDensity.compact,
-                    label: Text(sub, style: const TextStyle(fontSize: 12)),
-                    onPressed: () => setState(() => _subjectCtrl.text = sub),
+              if (_uploading) ...[
+                const SizedBox(height: 14),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: scheme.primaryContainer.withValues(alpha: 0.4),
+                    borderRadius: BorderRadius.circular(12),
                   ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              isProcessingOnServer
+                                  ? '文件已送达，云端正在逐页渲染与去阴影增强（多页 PDF 约需 5~20 秒）…'
+                                  : '正在上传文件 ${(uploadRatio * 100).round()}%（${_formatBytes(_sentBytes)} / ${_formatBytes(_totalBytes)}）…',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                                color: scheme.onSurface,
+                              ),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: () => _cancelToken?.cancel('user'),
+                            child: const Text('取消'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: LinearProgressIndicator(
+                          value: isProcessingOnServer ? null : uploadRatio,
+                          minHeight: 6,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ],
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _answerKeyCtrl,
-              minLines: 2,
-              maxLines: 5,
-              decoration: const InputDecoration(
-                labelText: '整卷参考答案 / 评分标准（可选，强烈推荐）',
-                hintText: '可粘贴文字或公式参考答案，AI 判卷时将优先以此作为评分依据',
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: (_uploading || isPreview || _files.isEmpty)
+                    ? null
+                    : _submit,
+                icon: _uploading
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.cloud_upload_outlined),
+                label: Text(
+                  _uploading
+                      ? (isProcessingOnServer ? '云端解析去阴影中…' : '正在上传…')
+                      : '上传并进入切题微调台',
+                ),
               ),
-            ),
-            const SizedBox(height: 16),
-            FilledButton.icon(
-              onPressed: (_uploading || isPreview || _files.isEmpty)
-                  ? null
-                  : _submit,
-              icon: _uploading
-                  ? const SizedBox(
-                      width: 16,
-                      height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.cloud_upload_outlined),
-              label: const Text('上传并进入切题微调台'),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

@@ -36,11 +36,22 @@ void main() {
       await tester.tap(find.text('刷题'));
       await tester.pumpAndSettle();
 
-      // Verify split-pane scan + step-by-step AI grading + anti-hallucination verification
+      // Verify split-pane scan + step-by-step AI grading + question code + direct solve switch
       expect(find.textContaining('原题扫描区'), findsOneWidget);
+      expect(find.text('#PRE-1'), findsOneWidget);
+      expect(find.text('删除试卷'), findsOneWidget);
       expect(find.textContaining('手写作答与 AI 分步批改'), findsOneWidget);
       expect(find.textContaining('AI 读取到的手写作答'), findsOneWidget);
       expect(find.textContaining('逐步骤推导批注'), findsOneWidget);
+
+      // Switch to Direct AI Solve mode (no handwriting needed)
+      await tester.tap(find.text('AI 直接解答'));
+      await tester.pumpAndSettle();
+      expect(find.text('AI 直接解答本题'), findsOneWidget);
+
+      // Switch back to Handwritten Grading mode
+      await tester.tap(find.text('手写作答批改'));
+      await tester.pumpAndSettle();
 
       // Open One-Click Mistake-to-Flashcard dialog
       final flashcardBtn = find.text('一键生成拾遗闪卡');
@@ -51,6 +62,12 @@ void main() {
       expect(find.text('一键提炼为拾遗 FSRS 闪卡'), findsOneWidget);
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
+
+      // Switch to Low-Token Notebook Lookup (Notein / Offline mode)
+      await tester.tap(find.text('题号速查'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('低 Token 解答'), findsOneWidget);
+      expect(find.textContaining('#PRE-1'), findsWidgets);
 
       // Switch to Wrong-Question Book mode
       await tester.tap(find.textContaining('错题本 (1)'));

@@ -63,6 +63,51 @@ class AiProviderModel {
 }
 
 @immutable
+class AiSelfTestResultModel {
+  const AiSelfTestResultModel({
+    required this.providerId,
+    required this.ok,
+    required this.visionSupported,
+    required this.gradingJsonOk,
+    required this.modelTested,
+    required this.latencyMs,
+    required this.summary,
+    this.sampleVerdict = '',
+    this.sampleScore,
+    this.visionError = '',
+  });
+
+  final String providerId;
+  final bool ok;
+  final bool visionSupported;
+  final bool gradingJsonOk;
+  final String modelTested;
+  final int latencyMs;
+  final String summary;
+  final String sampleVerdict;
+  final double? sampleScore;
+  final String visionError;
+
+  factory AiSelfTestResultModel.fromJson(
+    String providerId,
+    Map<String, dynamic> json,
+  ) {
+    return AiSelfTestResultModel(
+      providerId: providerId,
+      ok: json['ok'] as bool? ?? false,
+      visionSupported: json['vision_supported'] as bool? ?? false,
+      gradingJsonOk: json['grading_json_ok'] as bool? ?? false,
+      modelTested: json['model_tested'] as String? ?? '',
+      latencyMs: (json['latency_ms'] as num?)?.toInt() ?? 0,
+      summary: json['summary'] as String? ?? '',
+      sampleVerdict: json['sample_verdict'] as String? ?? '',
+      sampleScore: (json['sample_score'] as num?)?.toDouble(),
+      visionError: json['vision_error'] as String? ?? '',
+    );
+  }
+}
+
+@immutable
 class DraftCropBoxModel {
   const DraftCropBoxModel({
     required this.id,
@@ -182,6 +227,7 @@ class ExamPageModel {
 class ExamPaperSummaryModel {
   const ExamPaperSummaryModel({
     required this.id,
+    this.paperCode = '',
     required this.title,
     required this.subject,
     required this.status,
@@ -193,6 +239,7 @@ class ExamPaperSummaryModel {
   });
 
   final String id;
+  final String paperCode;
   final String title;
   final String subject;
   final String status; // uploaded | reviewing_crops | ready
@@ -202,9 +249,16 @@ class ExamPaperSummaryModel {
   final bool hasAnswerKey;
   final String? coverThumbUrl;
 
+  String get displayCode {
+    if (paperCode.isNotEmpty) return paperCode;
+    final clean = id.replaceAll('-', '').toUpperCase();
+    return clean.length >= 3 ? clean.substring(0, 3) : 'P00';
+  }
+
   factory ExamPaperSummaryModel.fromJson(Map<String, dynamic> json) {
     return ExamPaperSummaryModel(
       id: json['id'] as String,
+      paperCode: json['paper_code'] as String? ?? '',
       title: json['title'] as String,
       subject: json['subject'] as String? ?? '综合',
       status: json['status'] as String? ?? 'reviewing_crops',
@@ -371,6 +425,7 @@ class ExamQuestionModel {
   const ExamQuestionModel({
     required this.id,
     required this.paperId,
+    this.questionCode = '',
     this.paperTitle = '',
     this.subject = '',
     required this.questionNo,
@@ -392,6 +447,7 @@ class ExamQuestionModel {
 
   final String id;
   final String paperId;
+  final String questionCode;
   final String paperTitle;
   final String subject;
   final String questionNo;
@@ -410,10 +466,18 @@ class ExamQuestionModel {
   final double? latestMaxScore;
   final List<ExamAttemptModel> attempts;
 
+  String get displayCode {
+    if (questionCode.isNotEmpty) return questionCode;
+    final clean = paperId.replaceAll('-', '').toUpperCase();
+    final prefix = clean.length >= 3 ? clean.substring(0, 3) : 'Q00';
+    return '$prefix-$questionNo';
+  }
+
   factory ExamQuestionModel.fromJson(Map<String, dynamic> json) {
     return ExamQuestionModel(
       id: json['id'] as String,
       paperId: json['paper_id'] as String,
+      questionCode: json['question_code'] as String? ?? '',
       paperTitle: json['paper_title'] as String? ?? '',
       subject: json['subject'] as String? ?? '',
       questionNo: json['question_no'] as String? ?? '1',
@@ -446,6 +510,7 @@ class ExamQuestionModel {
 class ExamPaperDetailModel {
   const ExamPaperDetailModel({
     required this.id,
+    this.paperCode = '',
     required this.title,
     required this.subject,
     required this.status,
@@ -457,6 +522,7 @@ class ExamPaperDetailModel {
   });
 
   final String id;
+  final String paperCode;
   final String title;
   final String subject;
   final String status;
@@ -466,9 +532,16 @@ class ExamPaperDetailModel {
   final List<ExamPageModel> pages;
   final List<ExamQuestionModel> questions;
 
+  String get displayCode {
+    if (paperCode.isNotEmpty) return paperCode;
+    final clean = id.replaceAll('-', '').toUpperCase();
+    return clean.length >= 3 ? clean.substring(0, 3) : 'P00';
+  }
+
   factory ExamPaperDetailModel.fromJson(Map<String, dynamic> json) {
     return ExamPaperDetailModel(
       id: json['id'] as String,
+      paperCode: json['paper_code'] as String? ?? '',
       title: json['title'] as String,
       subject: json['subject'] as String? ?? '综合',
       status: json['status'] as String? ?? 'reviewing_crops',
@@ -483,6 +556,82 @@ class ExamPaperDetailModel {
           .whereType<Map<String, dynamic>>()
           .map(ExamQuestionModel.fromJson)
           .toList(),
+    );
+  }
+}
+
+@immutable
+class QuestionCatalogItemModel {
+  const QuestionCatalogItemModel({
+    required this.questionId,
+    required this.questionCode,
+    required this.paperId,
+    required this.paperCode,
+    required this.paperTitle,
+    required this.subject,
+    required this.questionNo,
+    this.ocrSnippet = '',
+    this.hasReferenceAnswer = false,
+  });
+
+  final String questionId;
+  final String questionCode;
+  final String paperId;
+  final String paperCode;
+  final String paperTitle;
+  final String subject;
+  final String questionNo;
+  final String ocrSnippet;
+  final bool hasReferenceAnswer;
+
+  factory QuestionCatalogItemModel.fromJson(Map<String, dynamic> json) {
+    return QuestionCatalogItemModel(
+      questionId: json['question_id'] as String? ?? '',
+      questionCode: json['question_code'] as String? ?? '',
+      paperId: json['paper_id'] as String? ?? '',
+      paperCode: json['paper_code'] as String? ?? '',
+      paperTitle: json['paper_title'] as String? ?? '',
+      subject: json['subject'] as String? ?? '综合',
+      questionNo: json['question_no'] as String? ?? '1',
+      ocrSnippet: json['ocr_snippet'] as String? ?? '',
+      hasReferenceAnswer: json['has_reference_answer'] as bool? ?? false,
+    );
+  }
+}
+
+@immutable
+class NotebookLookupResultModel {
+  const NotebookLookupResultModel({
+    required this.matchedQuestion,
+    required this.attempt,
+    required this.matchMethod,
+    required this.totalQuestionsInBank,
+    this.referencedNotes = const [],
+    this.tokenSavingsNote = '',
+  });
+
+  final ExamQuestionModel matchedQuestion;
+  final ExamAttemptModel attempt;
+  final String matchMethod;
+  final int totalQuestionsInBank;
+  final List<String> referencedNotes;
+  final String tokenSavingsNote;
+
+  factory NotebookLookupResultModel.fromJson(Map<String, dynamic> json) {
+    return NotebookLookupResultModel(
+      matchedQuestion: ExamQuestionModel.fromJson(
+        json['matched_question'] as Map<String, dynamic>,
+      ),
+      attempt: ExamAttemptModel.fromJson(
+        json['attempt'] as Map<String, dynamic>,
+      ),
+      matchMethod: json['match_method'] as String? ?? 'code_exact',
+      totalQuestionsInBank:
+          (json['total_questions_in_bank'] as num?)?.toInt() ?? 1,
+      referencedNotes: (json['referenced_notes'] as List<dynamic>? ?? const [])
+          .map((e) => e.toString())
+          .toList(),
+      tokenSavingsNote: json['token_savings_note'] as String? ?? '',
     );
   }
 }

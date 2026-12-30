@@ -303,39 +303,97 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
     final page = _currentPage;
     final boxes = _currentBoxes;
     final sel = _selectedBox;
+    final isCompact = MediaQuery.sizeOf(context).width < 600;
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(_paper?.title ?? '智能切题微调台'),
-        actions: [
-          FilledButton.tonalIcon(
-            onPressed: (_aiCropping || _saving) ? null : _runAutoCrop,
-            icon: _aiCropping
-                ? const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.auto_fix_high_rounded, size: 17),
-            label: const Text('AI 智能切题'),
-          ),
-          const SizedBox(width: 8),
-          FilledButton.icon(
-            onPressed: (_saving || _loading || page == null)
-                ? null
-                : _confirmAndCrop,
-            icon: _saving
-                ? const SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.check_rounded, size: 18),
-            label: const Text('确认切题'),
-          ),
-          const SizedBox(width: 12),
-        ],
+        title: Text(
+          _paper?.title ?? '智能切题微调台',
+          overflow: TextOverflow.ellipsis,
+        ),
+        actions: isCompact
+            ? null
+            : [
+                FilledButton.tonalIcon(
+                  onPressed: (_aiCropping || _saving) ? null : _runAutoCrop,
+                  icon: _aiCropping
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.auto_fix_high_rounded, size: 17),
+                  label: const Text('AI 智能切题'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  onPressed: (_saving || _loading || page == null)
+                      ? null
+                      : _confirmAndCrop,
+                  icon: _saving
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.check_rounded, size: 18),
+                  label: const Text('确认切题'),
+                ),
+                const SizedBox(width: 12),
+              ],
       ),
+      bottomNavigationBar: isCompact && !_loading && page != null
+          ? SafeArea(
+              top: false,
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(14, 8, 14, 10),
+                decoration: BoxDecoration(
+                  color: scheme.surface,
+                  border: Border(
+                    top: BorderSide(
+                      color: scheme.outlineVariant.withValues(alpha: 0.5),
+                    ),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.tonalIcon(
+                        onPressed:
+                            (_aiCropping || _saving) ? null : _runAutoCrop,
+                        icon: _aiCropping
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.auto_fix_high_rounded, size: 17),
+                        label: const Text('AI 智能切题'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: _saving ? null : _confirmAndCrop,
+                        icon: _saving
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.check_rounded, size: 18),
+                        label: const Text('确认切题'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            )
+          : null,
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : page == null

@@ -1,0 +1,493 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0" />
+  <link rel="stylesheet" href="katex.min.css" />
+  <style>
+    :root {
+      --bg: transparent;
+      --fg: #1f1f1f;
+      --fg-muted: #5f6368;
+      --primary: #1a73e8;
+      --primary-soft: rgba(26, 115, 232, 0.12);
+      --surface-subtle: #f5f7fa;
+      --border: #e0e3e7;
+      --font-size: 14.5px;
+      --line-height: 1.65;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      font-size: var(--font-size);
+      line-height: var(--line-height);
+      -webkit-font-smoothing: antialiased;
+      word-break: break-word;
+      overflow-x: hidden;
+      overflow-y: hidden;
+    }
+
+    #root {
+      width: 100%;
+      padding: 2px 0 4px;
+    }
+
+    p { margin: 0.45em 0; }
+    p:first-child { margin-top: 0; }
+    p:last-child { margin-bottom: 0; }
+    ul, ol { padding-left: 1.4em; margin: 0.4em 0; }
+    li { margin: 0.25em 0; }
+
+    .math-block {
+      margin: 0.7em 0;
+      padding: 4px 2px;
+      overflow-x: auto;
+      overflow-y: hidden;
+      text-align: center;
+      -webkit-overflow-scrolling: touch;
+    }
+    .katex { font-size: 1.06em; }
+
+    code:not(pre code) {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 1px 4px;
+      font-size: 0.88em;
+    }
+    pre {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      overflow-x: auto;
+      font-size: 0.86em;
+      margin: 0.6em 0;
+    }
+
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      margin: 0.6em 0;
+      font-size: 0.92em;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 5px 8px;
+      text-align: left;
+    }
+    th { background: var(--surface-subtle); }
+
+    /* Structured Exam Report Sections */
+    .exam-section {
+      margin-top: 12px;
+    }
+    .exam-section:first-child {
+      margin-top: 0;
+    }
+    .section-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--fg);
+      margin-bottom: 6px;
+    }
+    .summary-box {
+      font-size: 14.2px;
+      color: var(--fg);
+      line-height: 1.65;
+    }
+    .transcribed-box {
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+      color: var(--fg-muted);
+      font-size: 13.5px;
+    }
+    .transcribed-label {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--fg);
+      margin-bottom: 5px;
+    }
+
+    .step-card {
+      padding: 10px 12px;
+      border-radius: 12px;
+      margin-bottom: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-subtle);
+    }
+    .step-card:last-child { margin-bottom: 0; }
+    .step-card.status-correct {
+      background: rgba(46, 125, 50, 0.08);
+      border-color: rgba(46, 125, 50, 0.30);
+    }
+    .step-card.status-solved {
+      background: var(--primary-soft);
+      border-color: rgba(26, 115, 232, 0.28);
+    }
+    .step-card.status-warning {
+      background: rgba(239, 108, 0, 0.09);
+      border-color: rgba(239, 108, 0, 0.32);
+    }
+    .step-card.status-error {
+      background: rgba(198, 40, 40, 0.08);
+      border-color: rgba(198, 40, 40, 0.30);
+    }
+
+    .step-head {
+      display: flex;
+      align-items: flex-start;
+      gap: 7px;
+      font-weight: 700;
+      font-size: 13.5px;
+      margin-bottom: 4px;
+    }
+    .step-badge {
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 19px;
+      height: 19px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 800;
+      color: #fff;
+      margin-top: 2px;
+    }
+    .status-correct .step-head { color: #2e7d32; }
+    .status-correct .step-badge { background: #2e7d32; }
+    .status-solved .step-head { color: var(--primary); }
+    .status-solved .step-badge { background: var(--primary); }
+    .status-warning .step-head { color: #d86500; }
+    .status-warning .step-badge { background: #e37400; }
+    .status-error .step-head { color: #c62828; }
+    .status-error .step-badge { background: #c62828; }
+
+    body.dark .status-correct .step-head { color: #81c784; }
+    body.dark .status-warning .step-head { color: #ffb74d; }
+    body.dark .status-error .step-head { color: #ef9a9a; }
+
+    .step-work {
+      font-size: 13px;
+      padding: 6px 9px;
+      border-radius: 8px;
+      background: rgba(128, 128, 128, 0.08);
+      margin: 4px 0;
+    }
+    .step-work-prefix {
+      font-weight: 600;
+      color: var(--fg-muted);
+      margin-right: 4px;
+    }
+    .step-comment {
+      font-size: 13.2px;
+      color: var(--fg);
+      margin-top: 3px;
+    }
+
+    .solution-box {
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: var(--primary-soft);
+      border: 1px solid var(--border);
+      font-size: 14px;
+    }
+
+    .followup-bubble {
+      padding: 10px 12px;
+      border-radius: 12px;
+      margin-bottom: 8px;
+      font-size: 13.5px;
+    }
+    .followup-bubble:last-child { margin-bottom: 0; }
+    .followup-bubble.role-user {
+      background: var(--primary-soft);
+    }
+    .followup-bubble.role-assistant {
+      background: var(--surface-subtle);
+      border: 1px solid var(--border);
+    }
+    .followup-role {
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--primary);
+      margin-bottom: 3px;
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script src="katex.min.js"></script>
+  <script src="mhchem.min.js"></script>
+  <script src="marked.min.js"></script>
+  <script src="purify.min.js"></script>
+  <script>
+    (function () {
+      const params = new URLSearchParams(window.location.search);
+      let viewId = params.get("id") || "";
+      let lastReportedHeight = 0;
+
+      function sendToHost(payload) {
+        const msg = JSON.stringify(Object.assign({ id: viewId }, payload));
+        if (window.ShiyiMathBridge && typeof window.ShiyiMathBridge.postMessage === "function") {
+          window.ShiyiMathBridge.postMessage(msg);
+        } else if (window.parent && window.parent !== window) {
+          window.parent.postMessage(msg, "*");
+        }
+      }
+
+      function reportHeight() {
+        const root = document.getElementById("root");
+        if (!root) return;
+        const rectH = Math.ceil(root.getBoundingClientRect().height);
+        const scrollH = Math.ceil(root.scrollHeight);
+        const h = Math.max(24, rectH, scrollH) + 6;
+        if (Math.abs(h - lastReportedHeight) >= 2) {
+          lastReportedHeight = h;
+          sendToHost({ type: "resize", height: h });
+        }
+      }
+
+      function scheduleMeasure() {
+        requestAnimationFrame(() => {
+          reportHeight();
+          setTimeout(reportHeight, 80);
+          setTimeout(reportHeight, 260);
+        });
+      }
+
+      function escapeHtml(str) {
+        return String(str || "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function renderMathMarkdown(rawText) {
+        let text = String(rawText || "").replace(/\r\n/g, "\n").trim();
+        if (!text) return "";
+
+        // Normalize occasional double-escaped delimiters from LLM JSON outputs
+        text = text
+          .replace(/\\\\\[/g, "\\[")
+          .replace(/\\\\\]/g, "\\]")
+          .replace(/\\\\\(/g, "\\(")
+          .replace(/\\\\\)/g, "\\)");
+
+        // 1. Protect fenced & inline code blocks
+        const codeStashes = [];
+        text = text.replace(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/g, (m) => {
+          const idx = codeStashes.length;
+          codeStashes.push(m);
+          return `SHIYICODE${idx}END`;
+        });
+        text = text.replace(/(`[^`\n]+`)/g, (m) => {
+          const idx = codeStashes.length;
+          codeStashes.push(m);
+          return `SHIYICODE${idx}END`;
+        });
+
+        // 2. Render KaTeX display & inline math into protected tokens
+        const mathStashes = [];
+        function stashMath(expr, displayMode) {
+          const cleaned = String(expr || "").trim();
+          let html = "";
+          try {
+            html = window.katex.renderToString(cleaned, {
+              displayMode,
+              throwOnError: false,
+              strict: false,
+              trust: false,
+            });
+          } catch (_) {
+            html = `<code>${escapeHtml(cleaned)}</code>`;
+          }
+          const wrapped = displayMode ? `<div class="math-block">${html}</div>` : html;
+          const idx = mathStashes.length;
+          mathStashes.push(wrapped);
+          return `SHIYIMATH${idx}END`;
+        }
+
+        // Display math: \[ ... \] and $$ ... $$
+        text = text.replace(/\\\[([\s\S]+?)\\\]/g, (_, expr) => stashMath(expr, true));
+        text = text.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr) => stashMath(expr, true));
+
+        // Bare LaTeX environments that AI occasionally emits without \[ ... \]
+        text = text.replace(
+          /\\begin\{(aligned\*?|align\*?|cases|pmatrix|bmatrix|vmatrix|matrix|gather\*?|equation\*?)\}([\s\S]+?)\\end\{\1\}/g,
+          (full) => stashMath(full, true)
+        );
+
+        // Inline math: \( ... \) and $ ... $
+        text = text.replace(/\\\(([\s\S]+?)\\\)/g, (_, expr) => stashMath(expr, false));
+        text = text.replace(
+          /(?<!\\)\$(?!\$)([^\n$]+?)(?<!\\)\$(?!\$)/g,
+          (_, expr) => stashMath(expr, false)
+        );
+
+        // 3. Restore code blocks and parse Markdown (GFM + single newline breaks)
+        text = text.replace(/SHIYICODE(\d+)END/g, (_, idx) => codeStashes[Number(idx)] || "");
+        const dirtyHtml = window.marked.parse(text, { gfm: true, breaks: true });
+        const cleanHtml = window.DOMPurify.sanitize(dirtyHtml, {
+          ADD_ATTR: ["class", "style"],
+        });
+
+        return cleanHtml.replace(
+          /SHIYIMATH(\d+)END/g,
+          (_, idx) => mathStashes[Number(idx)] || ""
+        );
+      }
+
+      function renderExamReport(opts) {
+        const isSolved = Boolean(opts.isSolved);
+        const parts = [];
+
+        if (opts.summary && String(opts.summary).trim()) {
+          parts.push(
+            `<div class="exam-section">` +
+              (isSolved ? `<div class="section-title">解题思路与核心要点</div>` : "") +
+              `<div class="summary-box">${renderMathMarkdown(opts.summary)}</div>` +
+            `</div>`
+          );
+        }
+
+        if (!isSolved && opts.transcribedAnswer && String(opts.transcribedAnswer).trim()) {
+          parts.push(
+            `<div class="exam-section">` +
+              `<div class="transcribed-box">` +
+                `<div class="transcribed-label">AI 读取到的手写作答（防幻觉核对）</div>` +
+                `<div>${renderMathMarkdown(opts.transcribedAnswer)}</div>` +
+              `</div>` +
+            `</div>`
+          );
+        }
+
+        const steps = Array.isArray(opts.steps) ? opts.steps : [];
+        if (steps.length > 0) {
+          const stepCards = steps.map((st, idx) => {
+            const rawStatus = String(st.status || "correct").toLowerCase();
+            const statusCls = isSolved
+              ? "status-solved"
+              : (rawStatus === "correct"
+                  ? "status-correct"
+                  : rawStatus === "warning"
+                    ? "status-warning"
+                    : "status-error");
+            const badgeText = isSolved
+              ? String(idx + 1)
+              : (rawStatus === "correct" ? "✓" : rawStatus === "warning" ? "!" : "✕");
+            const workPrefix = isSolved ? "核心推导：" : "作答：";
+            const workHtml = st.studentWork && String(st.studentWork).trim()
+              ? `<div class="step-work"><span class="step-work-prefix">${workPrefix}</span>${renderMathMarkdown(st.studentWork)}</div>`
+              : "";
+            const commentHtml = st.comment && String(st.comment).trim()
+              ? `<div class="step-comment">${renderMathMarkdown(st.comment)}</div>`
+              : "";
+            return (
+              `<div class="step-card ${statusCls}">` +
+                `<div class="step-head">` +
+                  `<span class="step-badge">${badgeText}</span>` +
+                  `<div>${renderMathMarkdown(st.step || ("步骤 " + (idx + 1)))}</div>` +
+                `</div>` +
+                workHtml +
+                commentHtml +
+              `</div>`
+            );
+          }).join("");
+
+          parts.push(
+            `<div class="exam-section">` +
+              `<div class="section-title">${isSolved ? "分步推导详解" : "逐步骤推导批注"}</div>` +
+              stepCards +
+            `</div>`
+          );
+        }
+
+        if (opts.standardSolutionMd && String(opts.standardSolutionMd).trim()) {
+          parts.push(
+            `<div class="exam-section">` +
+              `<div class="section-title">规范标准解答</div>` +
+              `<div class="solution-box">${renderMathMarkdown(opts.standardSolutionMd)}</div>` +
+            `</div>`
+          );
+        }
+
+        const followups = Array.isArray(opts.followups) ? opts.followups : [];
+        if (followups.length > 0) {
+          const bubbles = followups.map((msg) => {
+            const isUser = msg.role === "user";
+            return (
+              `<div class="followup-bubble ${isUser ? "role-user" : "role-assistant"}">` +
+                `<div class="followup-role">${isUser ? "我的追问" : "AI 助教解答"}</div>` +
+                `<div>${renderMathMarkdown(msg.content || "")}</div>` +
+              `</div>`
+            );
+          }).join("");
+          parts.push(
+            `<div class="exam-section">` +
+              `<div class="section-title">追问记录</div>` +
+              bubbles +
+            `</div>`
+          );
+        }
+
+        return parts.join("");
+      }
+
+      window.renderShiyiMath = function (payload) {
+        const opts = typeof payload === "string" ? JSON.parse(payload) : (payload || {});
+        if (opts.id) viewId = String(opts.id);
+
+        const s = document.documentElement.style;
+        if (opts.bg) s.setProperty("--bg", opts.bg);
+        if (opts.fg) s.setProperty("--fg", opts.fg);
+        if (opts.fgMuted) s.setProperty("--fg-muted", opts.fgMuted);
+        if (opts.primary) s.setProperty("--primary", opts.primary);
+        if (opts.primarySoft) s.setProperty("--primary-soft", opts.primarySoft);
+        if (opts.surfaceSubtle) s.setProperty("--surface-subtle", opts.surfaceSubtle);
+        if (opts.border) s.setProperty("--border", opts.border);
+        if (opts.fontSize) s.setProperty("--font-size", opts.fontSize + "px");
+        document.body.classList.toggle("dark", Boolean(opts.isDark));
+
+        const root = document.getElementById("root");
+        if (opts.mode === "exam_report") {
+          root.innerHTML = renderExamReport(opts);
+        } else {
+          root.innerHTML = renderMathMarkdown(opts.markdown || "");
+        }
+        lastReportedHeight = 0;
+        scheduleMeasure();
+      };
+
+      if (typeof ResizeObserver !== "undefined") {
+        const ro = new ResizeObserver(() => reportHeight());
+        ro.observe(document.getElementById("root"));
+      }
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(() => scheduleMeasure());
+      }
+
+      window.addEventListener("message", (event) => {
+        try {
+          const msg = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
+          if (msg && msg.action === "render") {
+            window.renderShiyiMath(msg.payload);
+          }
+        } catch (_) {}
+      });
+
+      sendToHost({ type: "ready" });
+    })();
+  </script>
+</body>
+</html>

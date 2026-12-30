@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -18,6 +19,8 @@ class AiProvidersState {
     this.providers = const [],
     this.loading = false,
     this.testingId,
+    this.selfTestingId,
+    this.lastSelfTest,
     this.errorMessage,
     this.testResultMessage,
   });
@@ -25,6 +28,8 @@ class AiProvidersState {
   final List<AiProviderModel> providers;
   final bool loading;
   final String? testingId;
+  final String? selfTestingId;
+  final AiSelfTestResultModel? lastSelfTest;
   final String? errorMessage;
   final String? testResultMessage;
 
@@ -40,6 +45,10 @@ class AiProvidersState {
     bool? loading,
     String? testingId,
     bool clearTesting = false,
+    String? selfTestingId,
+    bool clearSelfTesting = false,
+    AiSelfTestResultModel? lastSelfTest,
+    bool clearSelfTest = false,
     String? errorMessage,
     bool clearError = false,
     String? testResultMessage,
@@ -49,6 +58,10 @@ class AiProvidersState {
       providers: providers ?? this.providers,
       loading: loading ?? this.loading,
       testingId: clearTesting ? null : (testingId ?? this.testingId),
+      selfTestingId:
+          clearSelfTesting ? null : (selfTestingId ?? this.selfTestingId),
+      lastSelfTest:
+          clearSelfTest ? null : (lastSelfTest ?? this.lastSelfTest),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       testResultMessage:
           clearTestMsg ? null : (testResultMessage ?? this.testResultMessage),
@@ -242,6 +255,37 @@ class AiProvidersNotifier extends Notifier<AiProvidersState> {
       );
     }
   }
+
+  Future<AiSelfTestResultModel?> selfTestProvider(String id) async {
+    state = state.copyWith(
+      selfTestingId: id,
+      clearError: true,
+      clearSelfTest: true,
+    );
+    try {
+      final res = await _repo.selfTestAiProvider(id);
+      state = state.copyWith(
+        clearSelfTesting: true,
+        lastSelfTest: res,
+      );
+      return res;
+    } catch (e) {
+      final fallback = AiSelfTestResultModel(
+        providerId: id,
+        ok: false,
+        visionSupported: false,
+        gradingJsonOk: false,
+        modelTested: '',
+        latencyMs: 0,
+        summary: '识图与判卷自测请求失败：$e',
+      );
+      state = state.copyWith(
+        clearSelfTesting: true,
+        lastSelfTest: fallback,
+      );
+      return fallback;
+    }
+  }
 }
 
 // ============================ Exams & Wrong Book State ============================
@@ -253,8 +297,11 @@ class ExamsState {
     this.activePaper,
     this.activeQuestion,
     this.mistakes = const [],
+    this.catalog = const [],
+    this.lastLookup,
     this.loading = false,
     this.grading = false,
+    this.lookupLoading = false,
     this.followupLoading = false,
     this.errorMessage,
     this.statusBanner,
@@ -264,8 +311,11 @@ class ExamsState {
   final ExamPaperDetailModel? activePaper;
   final ExamQuestionModel? activeQuestion;
   final List<ExamQuestionModel> mistakes;
+  final List<QuestionCatalogItemModel> catalog;
+  final NotebookLookupResultModel? lastLookup;
   final bool loading;
   final bool grading;
+  final bool lookupLoading;
   final bool followupLoading;
   final String? errorMessage;
   final String? statusBanner;
@@ -277,8 +327,12 @@ class ExamsState {
     ExamQuestionModel? activeQuestion,
     bool clearActiveQuestion = false,
     List<ExamQuestionModel>? mistakes,
+    List<QuestionCatalogItemModel>? catalog,
+    NotebookLookupResultModel? lastLookup,
+    bool clearLookup = false,
     bool? loading,
     bool? grading,
+    bool? lookupLoading,
     bool? followupLoading,
     String? errorMessage,
     bool clearError = false,
@@ -293,8 +347,11 @@ class ExamsState {
           ? null
           : (activeQuestion ?? this.activeQuestion),
       mistakes: mistakes ?? this.mistakes,
+      catalog: catalog ?? this.catalog,
+      lastLookup: clearLookup ? null : (lastLookup ?? this.lastLookup),
       loading: loading ?? this.loading,
       grading: grading ?? this.grading,
+      lookupLoading: lookupLoading ?? this.lookupLoading,
       followupLoading: followupLoading ?? this.followupLoading,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       statusBanner: clearBanner ? null : (statusBanner ?? this.statusBanner),
@@ -329,9 +386,14 @@ class ExamsNotifier extends Notifier<ExamsState> {
     try {
       final papers = await _repo.listPapers();
       final mistakes = await _repo.listMistakes();
+      List<QuestionCatalogItemModel> catalog = const [];
+      try {
+        catalog = await _repo.listQuestionCatalog();
+      } catch (_) {}
       state = state.copyWith(
         papers: papers,
         mistakes: mistakes,
+        catalog: catalog,
         loading: false,
       );
       if (papers.isNotEmpty) {
@@ -390,6 +452,8 @@ class ExamsNotifier extends Notifier<ExamsState> {
     required String subject,
     required String answerKeyText,
     required List<(String filename, Uint8List bytes)> files,
+    void Function(int sent, int total)? onSendProgress,
+    CancelToken? cancelToken,
   }) async {
     state = state.copyWith(loading: true, clearError: true);
     try {
@@ -398,6 +462,8 @@ class ExamsNotifier extends Notifier<ExamsState> {
         subject: subject,
         answerKeyText: answerKeyText,
         files: files,
+        onSendProgress: onSendProgress,
+        cancelToken: cancelToken,
       );
       final papers = await _repo.listPapers();
       state = state.copyWith(
@@ -543,6 +609,78 @@ class ExamsNotifier extends Notifier<ExamsState> {
     }
   }
 
+  Future<bool> solveQuestionDirectly({
+    required String questionId,
+    String userPrompt = '',
+    String referenceAnswer = '',
+  }) async {
+    if (_isPreview) {
+      state = state.copyWith(statusBanner: '离线预览模式下无法调用外部 AI 接口，请登录后在设置中配置 BYOK Key');
+      return false;
+    }
+    state = state.copyWith(grading: true, clearError: true);
+    try {
+      await _repo.solveQuestion(
+        questionId: questionId,
+        userPrompt: userPrompt,
+        referenceAnswer: referenceAnswer,
+      );
+      final refreshedQ = await _repo.getQuestionDetail(questionId);
+      final papers = await _repo.listPapers();
+      state = state.copyWith(
+        activeQuestion: refreshedQ,
+        papers: papers,
+        grading: false,
+        statusBanner: 'AI 详细解答已生成！你可以继续在下方追问或一键转为 FSRS 闪卡',
+      );
+      return true;
+    } catch (e) {
+      state = state.copyWith(grading: false, errorMessage: e.toString());
+      return false;
+    }
+  }
+
+  Future<bool> runNotebookLookup({
+    String query = '',
+    String mode = 'grade',
+    bool includeNotes = true,
+    double maxScore = 10.0,
+    List<(String filename, Uint8List bytes)> noteinImages = const [],
+  }) async {
+    if (_isPreview) {
+      state = state.copyWith(
+        statusBanner: '离线预览模式下无法调用外部 AI 接口，请登录后在设置中配置 BYOK Key',
+      );
+      return false;
+    }
+    state = state.copyWith(lookupLoading: true, clearError: true);
+    try {
+      final res = await _repo.notebookLookup(
+        query: query,
+        mode: mode,
+        includeNotes: includeNotes,
+        maxScore: maxScore,
+        noteinImages: noteinImages,
+      );
+      final mistakes = await _repo.listMistakes();
+      final papers = await _repo.listPapers();
+      final catalog = await _repo.listQuestionCatalog();
+      state = state.copyWith(
+        lastLookup: res,
+        activeQuestion: res.matchedQuestion,
+        mistakes: mistakes,
+        papers: papers,
+        catalog: catalog,
+        lookupLoading: false,
+        statusBanner: res.tokenSavingsNote,
+      );
+      return true;
+    } catch (e) {
+      state = state.copyWith(lookupLoading: false, errorMessage: e.toString());
+      return false;
+    }
+  }
+
   Future<void> sendFollowup(String attemptId, String message) async {
     if (_isPreview || message.trim().isEmpty) return;
     state = state.copyWith(followupLoading: true, clearError: true);
@@ -651,13 +789,14 @@ class ExamsNotifier extends Notifier<ExamsState> {
     final q1 = ExamQuestionModel(
       id: 'preview-q-1',
       paperId: 'preview-paper-1',
+      questionCode: 'PRE-1',
       paperTitle: '高等数学期末模拟卷（离线预览）',
       subject: '高等数学',
       questionNo: '1',
       sortOrder: 1,
       questionType: 'calculation',
-      ocrMarkdown: r'计算定积分：I = ∫₀¹ x·e^(2x) dx',
-      referenceAnswer: r'(e^2 + 1) / 4',
+      ocrMarkdown: r'计算定积分：\[I = \int_0^1 x e^{2x}\,dx\]',
+      referenceAnswer: r'\(\frac{e^2 + 1}{4}\)',
       isWrongBook: true,
       mistakeTags: const ['符号错误', '边界代入失误'],
       masteryStatus: 'wrong',
@@ -671,18 +810,21 @@ class ExamsNotifier extends Notifier<ExamsState> {
     final q2 = const ExamQuestionModel(
       id: 'preview-q-2',
       paperId: 'preview-paper-1',
+      questionCode: 'PRE-2',
       paperTitle: '高等数学期末模拟卷（离线预览）',
       subject: '高等数学',
       questionNo: '2',
       sortOrder: 2,
       questionType: 'calculation',
-      ocrMarkdown: '2 mol 单原子理想气体在 T = 300 K 下由 2.0 L 等温膨胀至 6.0 L，求功 A 与吸热 Q。',
-      referenceAnswer: 'A = Q = νRT ln(V2/V1) ≈ 5480 J, ΔE = 0',
+      ocrMarkdown:
+          r'\(2\,\text{mol}\) 单原子理想气体在 \(T = 300\,\text{K}\) 下由 \(2.0\,\text{L}\) 等温膨胀至 \(6.0\,\text{L}\)，求功 \(A\) 与吸热 \(Q\)。',
+      referenceAnswer: r'\(A = Q = \nu RT \ln(V_2/V_1) \approx 5480\,\text{J}, \Delta E = 0\)',
       masteryStatus: 'unattempted',
     );
 
     final paperSummary = const ExamPaperSummaryModel(
       id: 'preview-paper-1',
+      paperCode: 'PRE',
       title: '高等数学期末模拟卷（离线预览）',
       subject: '高等数学',
       status: 'ready',
@@ -694,6 +836,7 @@ class ExamsNotifier extends Notifier<ExamsState> {
 
     final paperDetail = ExamPaperDetailModel(
       id: 'preview-paper-1',
+      paperCode: 'PRE',
       title: '高等数学期末模拟卷（离线预览）',
       subject: '高等数学',
       status: 'ready',
@@ -709,6 +852,30 @@ class ExamsNotifier extends Notifier<ExamsState> {
       activePaper: paperDetail,
       activeQuestion: q1,
       mistakes: [q1],
+      catalog: const [
+        QuestionCatalogItemModel(
+          questionId: 'preview-q-1',
+          questionCode: 'PRE-1',
+          paperId: 'preview-paper-1',
+          paperCode: 'PRE',
+          paperTitle: '高等数学期末模拟卷（离线预览）',
+          subject: '高等数学',
+          questionNo: '1',
+          ocrSnippet: '计算定积分 I = ∫₀¹ x e^(2x) dx',
+          hasReferenceAnswer: true,
+        ),
+        QuestionCatalogItemModel(
+          questionId: 'preview-q-2',
+          questionCode: 'PRE-2',
+          paperId: 'preview-paper-1',
+          paperCode: 'PRE',
+          paperTitle: '高等数学期末模拟卷（离线预览）',
+          subject: '高等数学',
+          questionNo: '2',
+          ocrSnippet: '2 mol 单原子理想气体等温膨胀求功与吸热',
+          hasReferenceAnswer: true,
+        ),
+      ],
     );
   }
 }

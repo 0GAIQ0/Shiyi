@@ -183,6 +183,18 @@ class ExamsRepository {
     }
   }
 
+  Future<AiSelfTestResultModel> selfTestAiProvider(String id) async {
+    try {
+      final resp = await _api.dio.post<Map<String, dynamic>>(
+        '/ai-providers/$id/self-test',
+        options: Options(receiveTimeout: const Duration(seconds: 90)),
+      );
+      return AiSelfTestResultModel.fromJson(id, resp.data ?? const {});
+    } catch (e) {
+      throw ShiyiApiClient.mapDioError(e);
+    }
+  }
+
   // ============================ Exam Papers & Crops ============================
 
   Future<List<ExamPaperSummaryModel>> listPapers({String? subject}) async {
@@ -205,6 +217,8 @@ class ExamsRepository {
     required String subject,
     required String answerKeyText,
     required List<(String filename, Uint8List bytes)> files,
+    void Function(int sent, int total)? onSendProgress,
+    CancelToken? cancelToken,
   }) async {
     try {
       final form = FormData();
@@ -221,9 +235,19 @@ class ExamsRepository {
       final resp = await _api.dio.post<Map<String, dynamic>>(
         '/exams/papers',
         data: form,
-        options: Options(receiveTimeout: const Duration(seconds: 120)),
+        onSendProgress: onSendProgress,
+        cancelToken: cancelToken,
+        options: Options(
+          sendTimeout: const Duration(seconds: 180),
+          receiveTimeout: const Duration(seconds: 240),
+        ),
       );
       return ExamPaperDetailModel.fromJson(resp.data!);
+    } on DioException catch (e) {
+      if (CancelToken.isCancel(e)) {
+        throw const ApiException('已取消上传');
+      }
+      throw ShiyiApiClient.mapDioError(e);
     } catch (e) {
       throw ShiyiApiClient.mapDioError(e);
     }
@@ -392,6 +416,32 @@ class ExamsRepository {
       final resp = await _api.dio.post<Map<String, dynamic>>(
         '/exams/questions/$questionId/grade',
         data: form,
+        options: Options(
+          sendTimeout: const Duration(seconds: 120),
+          receiveTimeout: const Duration(seconds: 180),
+        ),
+      );
+      return ExamAttemptModel.fromJson(resp.data!);
+    } catch (e) {
+      throw ShiyiApiClient.mapDioError(e);
+    }
+  }
+
+  Future<ExamAttemptModel> solveQuestion({
+    required String questionId,
+    String userPrompt = '',
+    String referenceAnswer = '',
+    String? providerId,
+  }) async {
+    try {
+      final resp = await _api.dio.post<Map<String, dynamic>>(
+        '/exams/questions/$questionId/solve',
+        data: {
+          'user_prompt': userPrompt,
+          'reference_answer': referenceAnswer,
+          if (providerId != null && providerId.isNotEmpty)
+            'provider_id': providerId,
+        },
         options: Options(receiveTimeout: const Duration(seconds: 180)),
       );
       return ExamAttemptModel.fromJson(resp.data!);
@@ -476,6 +526,60 @@ class ExamsRepository {
         },
       );
       return (resp.data?['cards_created'] as num?)?.toInt() ?? 1;
+    } catch (e) {
+      throw ShiyiApiClient.mapDioError(e);
+    }
+  }
+
+  // ============================ Low-Token Notebook Lookup (Notein / Offline) ============================
+
+  Future<List<QuestionCatalogItemModel>> listQuestionCatalog() async {
+    try {
+      final resp = await _api.dio.get<List<dynamic>>('/exams/catalog');
+      return (resp.data ?? const [])
+          .whereType<Map<String, dynamic>>()
+          .map(QuestionCatalogItemModel.fromJson)
+          .toList();
+    } catch (e) {
+      throw ShiyiApiClient.mapDioError(e);
+    }
+  }
+
+  Future<NotebookLookupResultModel> notebookLookup({
+    String query = '',
+    String mode = 'grade',
+    bool includeNotes = true,
+    double maxScore = 10.0,
+    String? providerId,
+    List<(String filename, Uint8List bytes)> noteinImages = const [],
+  }) async {
+    try {
+      final form = FormData();
+      for (final (name, bytes) in noteinImages) {
+        form.files.add(
+          MapEntry(
+            'notein_images',
+            MultipartFile.fromBytes(bytes, filename: name),
+          ),
+        );
+      }
+      form.fields.addAll([
+        MapEntry('query', query),
+        MapEntry('mode', mode),
+        MapEntry('include_notes', includeNotes ? 'true' : 'false'),
+        MapEntry('max_score', maxScore.toString()),
+        if (providerId != null && providerId.isNotEmpty)
+          MapEntry('provider_id', providerId),
+      ]);
+      final resp = await _api.dio.post<Map<String, dynamic>>(
+        '/exams/notebook-lookup',
+        data: form,
+        options: Options(
+          sendTimeout: const Duration(seconds: 120),
+          receiveTimeout: const Duration(seconds: 180),
+        ),
+      );
+      return NotebookLookupResultModel.fromJson(resp.data!);
     } catch (e) {
       throw ShiyiApiClient.mapDioError(e);
     }

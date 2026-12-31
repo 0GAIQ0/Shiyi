@@ -339,6 +339,7 @@ class DraftCropBoxModel {
     required this.x2,
     required this.y2,
     this.label = '',
+    this.referenceAnswer = '',
   });
 
   final String id;
@@ -352,6 +353,7 @@ class DraftCropBoxModel {
   final int x2;
   final int y2;
   final String label;
+  final String referenceAnswer;
 
   factory DraftCropBoxModel.fromJson(Map<String, dynamic> json) {
     return DraftCropBoxModel(
@@ -366,6 +368,7 @@ class DraftCropBoxModel {
       x2: (json['x2'] as num?)?.toInt() ?? 960,
       y2: (json['y2'] as num?)?.toInt() ?? 300,
       label: json['label'] as String? ?? '',
+      referenceAnswer: json['reference_answer'] as String? ?? '',
     );
   }
 
@@ -381,6 +384,7 @@ class DraftCropBoxModel {
         'x2': x2,
         'y2': y2,
         'label': label,
+        'reference_answer': referenceAnswer,
       };
 
   DraftCropBoxModel copyWith({
@@ -394,6 +398,7 @@ class DraftCropBoxModel {
     int? x2,
     int? y2,
     String? label,
+    String? referenceAnswer,
   }) {
     return DraftCropBoxModel(
       id: id,
@@ -407,6 +412,7 @@ class DraftCropBoxModel {
       x2: x2 ?? this.x2,
       y2: y2 ?? this.y2,
       label: label ?? this.label,
+      referenceAnswer: referenceAnswer ?? this.referenceAnswer,
     );
   }
 }
@@ -767,6 +773,7 @@ class ExamPaperDetailModel {
     required this.subject,
     required this.status,
     required this.answerKeyText,
+    this.answerKeyImageUrls = const [],
     required this.pageCount,
     required this.questionCount,
     required this.pages,
@@ -779,6 +786,7 @@ class ExamPaperDetailModel {
   final String subject;
   final String status;
   final String answerKeyText;
+  final List<String> answerKeyImageUrls;
   final int pageCount;
   final int questionCount;
   final List<ExamPageModel> pages;
@@ -798,6 +806,11 @@ class ExamPaperDetailModel {
       subject: json['subject'] as String? ?? '综合',
       status: json['status'] as String? ?? 'reviewing_crops',
       answerKeyText: json['answer_key_text'] as String? ?? '',
+      answerKeyImageUrls:
+          (json['answer_key_image_urls'] as List<dynamic>? ?? const [])
+              .map((e) => e.toString())
+              .where((e) => e.isNotEmpty)
+              .toList(),
       pageCount: (json['page_count'] as num?)?.toInt() ?? 0,
       questionCount: (json['question_count'] as num?)?.toInt() ?? 0,
       pages: (json['pages'] as List<dynamic>? ?? const [])

@@ -309,8 +309,19 @@ class ExamsRepository {
     }
   }
 
-  Future<({bool usedAi, String modelUsed, List<ExamPageModel> pages})>
-      autoCropPaper(
+  Future<
+      ({
+        bool usedAi,
+        String modelUsed,
+        List<ExamPageModel> pages,
+        String pageRole,
+        int skippedKnowledgePages,
+        int answerPagesProcessed,
+        int answersExtracted,
+        int answersMatched,
+        String detectedSection,
+        String message,
+      })> autoCropPaper(
     String paperId, {
     String? providerId,
     String? pageId,
@@ -335,7 +346,77 @@ class ExamsRepository {
             .whereType<Map<String, dynamic>>()
             .map(ExamPageModel.fromJson)
             .toList(),
+        pageRole: data['page_role'] as String? ?? 'questions',
+        skippedKnowledgePages:
+            (data['skipped_knowledge_pages'] as num?)?.toInt() ?? 0,
+        answerPagesProcessed:
+            (data['answer_pages_processed'] as num?)?.toInt() ?? 0,
+        answersExtracted: (data['answers_extracted'] as num?)?.toInt() ?? 0,
+        answersMatched: (data['answers_matched'] as num?)?.toInt() ?? 0,
+        detectedSection: data['detected_section'] as String? ?? '',
+        message: data['message'] as String? ?? '',
       );
+    } catch (e) {
+      throw ShiyiApiClient.mapDioError(e);
+    }
+  }
+
+  Future<
+      ({
+        ExamPaperDetailModel paper,
+        int imagesAdded,
+        int answersExtracted,
+        int answersMatched,
+        String message,
+      })> uploadPaperAnswerKeyFiles(
+    String paperId, {
+    required List<(String filename, Uint8List bytes)> files,
+    bool autoExtract = true,
+    String sectionName = '',
+  }) async {
+    try {
+      final form = FormData();
+      for (final (name, bytes) in files) {
+        form.files.add(
+          MapEntry('files', MultipartFile.fromBytes(bytes, filename: name)),
+        );
+      }
+      form.fields.addAll([
+        MapEntry('auto_extract', autoExtract ? 'true' : 'false'),
+        MapEntry('section_name', sectionName),
+      ]);
+      final resp = await _api.dio.post<Map<String, dynamic>>(
+        '/exams/papers/$paperId/answer-key/upload',
+        data: form,
+        options: Options(
+          sendTimeout: const Duration(seconds: 180),
+          receiveTimeout: const Duration(seconds: 240),
+        ),
+      );
+      final data = resp.data ?? const {};
+      return (
+        paper: ExamPaperDetailModel.fromJson(
+          (data['paper'] as Map<String, dynamic>?) ?? const {},
+        ),
+        imagesAdded: (data['images_added'] as num?)?.toInt() ?? 0,
+        answersExtracted: (data['answers_extracted'] as num?)?.toInt() ?? 0,
+        answersMatched: (data['answers_matched'] as num?)?.toInt() ?? 0,
+        message: data['message'] as String? ?? '已上传参考答案图片',
+      );
+    } catch (e) {
+      throw ShiyiApiClient.mapDioError(e);
+    }
+  }
+
+  Future<ExamPaperDetailModel> deletePaperAnswerKeyImage(
+    String paperId,
+    int index,
+  ) async {
+    try {
+      final resp = await _api.dio.delete<Map<String, dynamic>>(
+        '/exams/papers/$paperId/answer-key/images/$index',
+      );
+      return ExamPaperDetailModel.fromJson(resp.data!);
     } catch (e) {
       throw ShiyiApiClient.mapDioError(e);
     }

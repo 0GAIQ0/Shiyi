@@ -33,6 +33,7 @@ class _UploadExamSheetState extends ConsumerState<_UploadExamSheet> {
   final _subjectCtrl = TextEditingController(text: '高等数学');
   final _answerKeyCtrl = TextEditingController();
   final List<(String filename, Uint8List bytes)> _files = [];
+  final List<(String filename, Uint8List bytes)> _answerKeyFiles = [];
   bool _uploading = false;
   int _sentBytes = 0;
   int _totalBytes = 0;
@@ -204,6 +205,67 @@ class _UploadExamSheetState extends ConsumerState<_UploadExamSheet> {
     }
   }
 
+  Future<void> _takeAnswerKeyPhoto() async {
+    setState(() => _error = null);
+    try {
+      final shot = await ImagePicker().pickImage(
+        source: ImageSource.camera,
+        imageQuality: 92,
+      );
+      if (shot == null) return;
+      final bytes = await shot.readAsBytes();
+      if (bytes.isEmpty) return;
+      _answerKeyFiles.add(('answer_cam_${_answerKeyFiles.length + 1}.jpg', bytes));
+      if (mounted) setState(() {});
+    } catch (e) {
+      if (mounted) setState(() => _error = '调起相机拍参考答案失败：$e');
+    }
+  }
+
+  Future<void> _pickAnswerKeyGallery() async {
+    setState(() => _error = null);
+    try {
+      final shots = await ImagePicker().pickMultiImage(imageQuality: 92);
+      if (shots.isEmpty) return;
+      for (final img in shots) {
+        final bytes = await img.readAsBytes();
+        if (bytes.isNotEmpty) {
+          _answerKeyFiles.add((
+            img.name.isNotEmpty
+                ? img.name
+                : 'answer_img_${_answerKeyFiles.length + 1}.jpg',
+            bytes,
+          ));
+        }
+      }
+      if (mounted) setState(() {});
+    } catch (e) {
+      if (mounted) setState(() => _error = '打开相册选答案图失败：$e');
+    }
+  }
+
+  Future<void> _pickAnswerKeyFiles() async {
+    setState(() => _error = null);
+    try {
+      final picked = await FilePicker.pickFiles(
+        type: _isAndroidNative ? FileType.any : FileType.custom,
+        allowedExtensions: _isAndroidNative
+            ? null
+            : const ['pdf', 'jpg', 'jpeg', 'png', 'webp'],
+      );
+      if (picked.isEmpty) return;
+      for (final f in picked) {
+        final bytes = await f.readAsBytes();
+        if (bytes.isNotEmpty && _isSupportedFile(f.name, bytes)) {
+          _answerKeyFiles.add((f.name, bytes));
+        }
+      }
+      if (mounted) setState(() {});
+    } catch (e) {
+      if (mounted) setState(() => _error = '选择参考答案文件失败：$e');
+    }
+  }
+
   Future<void> _submit() async {
     if (_files.isEmpty) {
       setState(() => _error = '请先从相册选图、选择 PDF 文件或拍摄试卷照片');
@@ -227,6 +289,7 @@ class _UploadExamSheetState extends ConsumerState<_UploadExamSheet> {
               : _subjectCtrl.text.trim(),
           answerKeyText: _answerKeyCtrl.text.trim(),
           files: _files,
+          answerKeyFiles: List.from(_answerKeyFiles),
           cancelToken: cancelToken,
           onSendProgress: (sent, tot) {
             if (!mounted) return;
@@ -435,10 +498,54 @@ class _UploadExamSheetState extends ConsumerState<_UploadExamSheet> {
                 minLines: 2,
                 maxLines: 5,
                 decoration: const InputDecoration(
-                  labelText: '整卷参考答案 / 评分标准（可选，强烈推荐）',
-                  hintText: '可粘贴文字或公式参考答案，AI 判卷/解答时将优先以此作为依据',
+                  labelText: '整卷参考答案 / 评分标准（可选，支持文字或下方拍照/传图）',
+                  hintText: '若试卷/复习题集 PDF 本身已附带参考答案页，切题时会自动识别归档并跳过纯知识点页',
                 ),
               ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  if (!kIsWeb) ...[
+                    OutlinedButton.icon(
+                      onPressed: _uploading ? null : _takeAnswerKeyPhoto,
+                      icon: const Icon(Icons.photo_camera_outlined, size: 16),
+                      label: const Text('拍参考答案'),
+                    ),
+                    OutlinedButton.icon(
+                      onPressed: _uploading ? null : _pickAnswerKeyGallery,
+                      icon: const Icon(Icons.photo_library_outlined, size: 16),
+                      label: const Text('相册选答案图'),
+                    ),
+                  ],
+                  OutlinedButton.icon(
+                    onPressed: _uploading ? null : _pickAnswerKeyFiles,
+                    icon: const Icon(Icons.upload_file_outlined, size: 16),
+                    label: Text(kIsWeb ? '上传答案图片 / PDF' : '选答案 PDF'),
+                  ),
+                ],
+              ),
+              if (_answerKeyFiles.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (int i = 0; i < _answerKeyFiles.length; i++)
+                      InputChip(
+                        avatar: const Icon(Icons.fact_check_outlined, size: 15),
+                        label: Text(
+                          '${_answerKeyFiles[i].$1} (${_formatBytes(_answerKeyFiles[i].$2.length)})',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        onDeleted: _uploading
+                            ? null
+                            : () => setState(() => _answerKeyFiles.removeAt(i)),
+                      ),
+                  ],
+                ),
+              ],
               if (_uploading) ...[
                 const SizedBox(height: 14),
                 Container(

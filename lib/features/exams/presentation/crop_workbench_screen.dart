@@ -304,17 +304,23 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
           _boxesByPageId[p.id] = List<DraftCropBoxModel>.from(p.draftBoxes);
         }
       }
-      final sec = _currentBoxes
-          .map((b) => b.paperSection.trim())
-          .firstWhere((s) => s.isNotEmpty, orElse: () => '');
+      final sec = res.detectedSection.isNotEmpty
+          ? res.detectedSection
+          : _currentBoxes
+              .map((b) => b.paperSection.trim())
+              .firstWhere((s) => s.isNotEmpty, orElse: () => '');
       if (mounted) {
         setState(() {
           _aiCropping = false;
           _batchTotal = 0;
           _selectedBoxId = _currentBoxes.firstOrNull?.id;
-          _statusMsg =
-              '第 ${page.pageNum} 页 AI 切题完成（模型：${res.modelUsed}，识别 ${_currentBoxes.length} 题'
-              '${sec.isNotEmpty ? '，子卷：$sec' : ''}）';
+          if (res.message.isNotEmpty) {
+            _statusMsg = '${res.message}（模型：${res.modelUsed}）';
+          } else {
+            _statusMsg =
+                '第 ${page.pageNum} 页 AI 切题完成（模型：${res.modelUsed}，识别 ${_currentBoxes.length} 题'
+                '${sec.isNotEmpty ? '，子卷/章节：$sec' : ''}）';
+          }
         });
       }
     } catch (e) {
@@ -476,6 +482,9 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
 
     var runningSection = _findPreviousSectionBefore(targetIndices.first);
     var completed = 0;
+    var knowledgeSkipped = 0;
+    var answerPagesDone = 0;
+    var answersMatchedTotal = 0;
     final failedIndices = <int>[];
     var lastError = '';
     var lastModel = '';
@@ -521,11 +530,24 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
             }
           }
           final pageBoxes = _boxesByPageId[page.id] ?? const <DraftCropBoxModel>[];
-          for (var j = pageBoxes.length - 1; j >= 0; j--) {
-            final sec = pageBoxes[j].paperSection.trim();
-            if (sec.isNotEmpty) {
-              runningSection = sec;
-              break;
+          if (res.pageRole == 'knowledge') {
+            knowledgeSkipped++;
+          } else if (res.pageRole == 'answer_key') {
+            answerPagesDone++;
+            answersMatchedTotal += res.answersMatched;
+            // Sync updated draft_boxes across preceding pages (auto-attached reference answers)
+            for (final p in res.pages) {
+              if ((_boxesByPageId[p.id] ?? const []).isNotEmpty) {
+                _boxesByPageId[p.id] = List<DraftCropBoxModel>.from(p.draftBoxes);
+              }
+            }
+          } else {
+            for (var j = pageBoxes.length - 1; j >= 0; j--) {
+              final sec = pageBoxes[j].paperSection.trim();
+              if (sec.isNotEmpty) {
+                runningSection = sec;
+                break;
+              }
             }
           }
           pageOk = true;
@@ -568,7 +590,9 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
         _statusMsg = wasCancelled
             ? '已暂停批量切题（已完成 $completed 页并自动保存，累计 $_totalBoxCount 个题框）'
             : '批量 AI 切题完成（成功 $completed 页'
-                '${failedIndices.isNotEmpty ? '，失败 ${failedIndices.length} 页：第 $failedNums 页' : ''}'
+                '${knowledgeSkipped > 0 ? ' · 自动跳过 $knowledgeSkipped 页知识点' : ''}'
+                '${answerPagesDone > 0 ? ' · 提取 $answerPagesDone 页参考答案(匹配 $answersMatchedTotal 题)' : ''}'
+                '${failedIndices.isNotEmpty ? ' · 失败 ${failedIndices.length} 页：第 $failedNums 页' : ''}'
                 '${lastModel.isNotEmpty ? ' · 模型：$lastModel' : ''} · 累计 $_totalBoxCount 个题框'
                 '${failedIndices.isNotEmpty && lastError.isNotEmpty ? '；最近报错：$lastError' : '，点右上角「确认切题」即可刷题'}）';
       });

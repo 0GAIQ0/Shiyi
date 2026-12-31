@@ -1097,37 +1097,326 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
 
   Future<void> _showPaperAnswerKeyDialog(ExamPaperDetailModel paper) async {
     final ctrl = TextEditingController(text: paper.answerKeyText);
+    var currentPaper = paper;
+    var autoExtract = true;
+    var uploading = false;
+    String? feedbackMsg;
+    final serverBaseUrl = ref.read(authProvider).serverUrl;
+    final isAndroidNative =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+    Future<void> uploadPickedFiles(
+      List<(String filename, Uint8List bytes)> picked,
+      void Function(void Function()) setLocal,
+    ) async {
+      if (picked.isEmpty) return;
+      setLocal(() {
+        uploading = true;
+        feedbackMsg = autoExtract
+            ? '正在上传 ${picked.length} 个答案文件并调用 AI 自动提取匹配到对应题目…'
+            : '正在上传 ${picked.length} 个参考答案文件…';
+      });
+      final res = await ref
+          .read(examsProvider.notifier)
+          .uploadPaperAnswerKeyFiles(
+            currentPaper.id,
+            files: picked,
+            autoExtract: autoExtract,
+          );
+      if (res != null) {
+        setLocal(() {
+          uploading = false;
+          currentPaper = res.paper;
+          ctrl.text = res.paper.answerKeyText;
+          feedbackMsg = res.message;
+        });
+      } else {
+        setLocal(() {
+          uploading = false;
+          feedbackMsg =
+              ref.read(examsProvider).errorMessage ?? '上传参考答案失败，请稍后重试';
+        });
+      }
+    }
+
     await showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('整卷参考答案 · ${paper.title}'),
-        content: SizedBox(
-          width: 520,
-          child: TextField(
-            controller: ctrl,
-            minLines: 5,
-            maxLines: 12,
-            decoration: const InputDecoration(
-              border: OutlineInputBorder(),
-              hintText: '粘贴整份试卷的参考答案或评分细则…',
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          final scheme = Theme.of(ctx).colorScheme;
+          return AlertDialog(
+            title: Text(
+              '整卷参考答案 · ${currentPaper.title}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              Navigator.of(ctx).pop();
-              await ref
-                  .read(examsProvider.notifier)
-                  .savePaperAnswerKey(paper.id, ctrl.text);
-            },
-            child: const Text('保存参考答案'),
-          ),
-        ],
+            content: SizedBox(
+              width: 560,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        if (!kIsWeb) ...[
+                          FilledButton.tonalIcon(
+                            onPressed: uploading
+                                ? null
+                                : () async {
+                                    final shot = await ImagePicker().pickImage(
+                                      source: ImageSource.camera,
+                                      imageQuality: 92,
+                                    );
+                                    if (shot == null) return;
+                                    final bytes = await shot.readAsBytes();
+                                    if (bytes.isEmpty) return;
+                                    await uploadPickedFiles(
+                                      [('answer_cam.jpg', bytes)],
+                                      setLocal,
+                                    );
+                                  },
+                            icon: const Icon(
+                              Icons.photo_camera_outlined,
+                              size: 16,
+                            ),
+                            label: const Text('拍照添加答案'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: uploading
+                                ? null
+                                : () async {
+                                    final shots = await ImagePicker()
+                                        .pickMultiImage(imageQuality: 92);
+                                    if (shots.isEmpty) return;
+                                    final list = <(String, Uint8List)>[];
+                                    for (final img in shots) {
+                                      final b = await img.readAsBytes();
+                                      if (b.isNotEmpty) {
+                                        list.add((
+                                          img.name.isNotEmpty
+                                              ? img.name
+                                              : 'answer_${list.length + 1}.jpg',
+                                          b,
+                                        ));
+                                      }
+                                    }
+                                    await uploadPickedFiles(list, setLocal);
+                                  },
+                            icon: const Icon(
+                              Icons.photo_library_outlined,
+                              size: 16,
+                            ),
+                            label: const Text('相册选答案图'),
+                          ),
+                        ],
+                        OutlinedButton.icon(
+                          onPressed: uploading
+                              ? null
+                              : () async {
+                                  final picked = await FilePicker.pickFiles(
+                                    type: isAndroidNative
+                                        ? FileType.any
+                                        : FileType.custom,
+                                    allowedExtensions: isAndroidNative
+                                        ? null
+                                        : const [
+                                            'pdf',
+                                            'jpg',
+                                            'jpeg',
+                                            'png',
+                                            'webp',
+                                          ],
+                                  );
+                                  if (picked.isEmpty) return;
+                                  final list = <(String, Uint8List)>[];
+                                  for (final f in picked) {
+                                    final b = await f.readAsBytes();
+                                    if (b.isNotEmpty) list.add((f.name, b));
+                                  }
+                                  await uploadPickedFiles(list, setLocal);
+                                },
+                          icon: const Icon(
+                            Icons.upload_file_outlined,
+                            size: 16,
+                          ),
+                          label: Text(kIsWeb ? '上传答案图片 / PDF' : '选答案 PDF'),
+                        ),
+                      ],
+                    ),
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        '上传后自动 AI 识别并按章节/题号匹配到各题',
+                        style: TextStyle(fontSize: 12.5),
+                      ),
+                      value: autoExtract,
+                      onChanged: uploading
+                          ? null
+                          : (v) => setLocal(() => autoExtract = v),
+                    ),
+                    if (uploading)
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 8),
+                        child: LinearProgressIndicator(minHeight: 3),
+                      ),
+                    if (feedbackMsg != null)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 7,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scheme.secondaryContainer,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          feedbackMsg!,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: scheme.onSecondaryContainer,
+                          ),
+                        ),
+                      ),
+                    if (currentPaper.answerKeyImageUrls.isNotEmpty) ...[
+                      Text(
+                        '已附带参考答案原图（${currentPaper.answerKeyImageUrls.length} 页，点击可放大核对）',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      SizedBox(
+                        height: 92,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: currentPaper.answerKeyImageUrls.length,
+                          separatorBuilder: (_, _) => const SizedBox(width: 8),
+                          itemBuilder: (_, idx) {
+                            final relUrl = currentPaper.answerKeyImageUrls[idx];
+                            final fullUrl = relUrl.startsWith('http')
+                                ? relUrl
+                                : '$serverBaseUrl$relUrl';
+                            return Stack(
+                              children: [
+                                InkWell(
+                                  borderRadius: BorderRadius.circular(10),
+                                  onTap: () => showDialog<void>(
+                                    context: ctx,
+                                    builder: (zCtx) => Dialog(
+                                      insetPadding: const EdgeInsets.all(16),
+                                      child: Stack(
+                                        children: [
+                                          InteractiveViewer(
+                                            minScale: 0.8,
+                                            maxScale: 5.0,
+                                            child: Image.network(fullUrl),
+                                          ),
+                                          Positioned(
+                                            top: 8,
+                                            right: 8,
+                                            child: IconButton.filled(
+                                              onPressed: () =>
+                                                  Navigator.of(zCtx).pop(),
+                                              icon: const Icon(Icons.close),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                  child: ClipRRect(
+                                    borderRadius: BorderRadius.circular(10),
+                                    child: Container(
+                                      width: 72,
+                                      height: 92,
+                                      color: scheme.surfaceContainerHighest,
+                                      child: Image.network(
+                                        fullUrl,
+                                        fit: BoxFit.cover,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                Positioned(
+                                  top: 2,
+                                  right: 2,
+                                  child: InkWell(
+                                    onTap: uploading
+                                        ? null
+                                        : () async {
+                                            final upd = await ref
+                                                .read(examsProvider.notifier)
+                                                .deletePaperAnswerKeyImage(
+                                                  currentPaper.id,
+                                                  idx,
+                                                );
+                                            if (upd != null) {
+                                              setLocal(
+                                                () => currentPaper = upd,
+                                              );
+                                            }
+                                          },
+                                    child: Container(
+                                      padding: const EdgeInsets.all(2),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black54,
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: const Icon(
+                                        Icons.close_rounded,
+                                        size: 14,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                    TextField(
+                      controller: ctrl,
+                      minLines: 5,
+                      maxLines: 12,
+                      decoration: const InputDecoration(
+                        border: OutlineInputBorder(),
+                        labelText: '结构化参考答案文本（Markdown + LaTeX，可手动微调）',
+                        hintText: '粘贴参考答案或由上方拍照/传图自动识别生成…',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: uploading ? null : () => Navigator.of(ctx).pop(),
+                child: const Text('关闭'),
+              ),
+              FilledButton(
+                onPressed: uploading
+                    ? null
+                    : () async {
+                        Navigator.of(ctx).pop();
+                        await ref
+                            .read(examsProvider.notifier)
+                            .savePaperAnswerKey(currentPaper.id, ctrl.text);
+                      },
+                child: const Text('保存文本答案'),
+              ),
+            ],
+          );
+        },
       ),
     );
     ctrl.dispose();
@@ -1619,9 +1908,10 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                           : () => _showPaperAnswerKeyDialog(activePaper),
                       icon: const Icon(Icons.fact_check_outlined, size: 16),
                       label: Text(
-                        activePaper.answerKeyText.isEmpty
-                            ? '添加整卷参考答案'
-                            : '查看/改参考答案',
+                        activePaper.answerKeyText.isEmpty &&
+                                activePaper.answerKeyImageUrls.isEmpty
+                            ? '添加参考答案（可拍照）'
+                            : '查看/管理参考答案',
                       ),
                     ),
                     OutlinedButton.icon(

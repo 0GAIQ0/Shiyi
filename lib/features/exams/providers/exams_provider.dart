@@ -502,12 +502,13 @@ class ExamsNotifier extends Notifier<ExamsState> {
     required String subject,
     required String answerKeyText,
     required List<(String filename, Uint8List bytes)> files,
+    List<(String filename, Uint8List bytes)> answerKeyFiles = const [],
     void Function(int sent, int total)? onSendProgress,
     CancelToken? cancelToken,
   }) async {
     state = state.copyWith(loading: true, clearError: true);
     try {
-      final created = await _repo.uploadPaper(
+      var created = await _repo.uploadPaper(
         title: title,
         subject: subject,
         answerKeyText: answerKeyText,
@@ -515,13 +516,27 @@ class ExamsNotifier extends Notifier<ExamsState> {
         onSendProgress: onSendProgress,
         cancelToken: cancelToken,
       );
+      var banner = '已上传 ${created.pageCount} 页扫描件并完成去阴影增强，请确认切题框';
+      if (answerKeyFiles.isNotEmpty) {
+        try {
+          final akRes = await _repo.uploadPaperAnswerKeyFiles(
+            created.id,
+            files: answerKeyFiles,
+            autoExtract: true,
+          );
+          created = akRes.paper;
+          banner = '已上传 ${created.pageCount} 页试卷 · ${akRes.message}';
+        } catch (_) {
+          // Keep created paper even if answer key OCR fails
+        }
+      }
       final papers = await _repo.listPapers();
       state = state.copyWith(
         papers: papers,
         activePaper: created,
         clearActiveQuestion: true,
         loading: false,
-        statusBanner: '已上传 ${created.pageCount} 页扫描件并完成去阴影增强，请确认切题框',
+        statusBanner: banner,
       );
       return created;
     } catch (e) {
@@ -575,6 +590,61 @@ class ExamsNotifier extends Notifier<ExamsState> {
       );
     } catch (e) {
       state = state.copyWith(errorMessage: e.toString());
+    }
+  }
+
+  Future<({ExamPaperDetailModel paper, String message})?>
+      uploadPaperAnswerKeyFiles(
+    String paperId, {
+    required List<(String filename, Uint8List bytes)> files,
+    bool autoExtract = true,
+    String sectionName = '',
+  }) async {
+    if (_isPreview || files.isEmpty) return null;
+    try {
+      final res = await _repo.uploadPaperAnswerKeyFiles(
+        paperId,
+        files: files,
+        autoExtract: autoExtract,
+        sectionName: sectionName,
+      );
+      final papers = await _repo.listPapers();
+      ExamQuestionModel? refreshedActiveQ = state.activeQuestion;
+      if (refreshedActiveQ != null && refreshedActiveQ.paperId == paperId) {
+        try {
+          refreshedActiveQ =
+              await _repo.getQuestionDetail(refreshedActiveQ.id);
+        } catch (_) {}
+      }
+      state = state.copyWith(
+        papers: papers,
+        activePaper: res.paper,
+        activeQuestion: refreshedActiveQ,
+        statusBanner: res.message,
+        clearError: true,
+      );
+      return (paper: res.paper, message: res.message);
+    } catch (e) {
+      state = state.copyWith(errorMessage: e.toString());
+      return null;
+    }
+  }
+
+  Future<ExamPaperDetailModel?> deletePaperAnswerKeyImage(
+    String paperId,
+    int index,
+  ) async {
+    if (_isPreview) return null;
+    try {
+      final updated = await _repo.deletePaperAnswerKeyImage(paperId, index);
+      state = state.copyWith(
+        activePaper: updated,
+        statusBanner: '已删除该张参考答案图片',
+      );
+      return updated;
+    } catch (e) {
+      state = state.copyWith(errorMessage: e.toString());
+      return null;
     }
   }
 

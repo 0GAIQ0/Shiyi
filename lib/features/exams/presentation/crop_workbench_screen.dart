@@ -28,6 +28,7 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
   int _batchDone = 0;
   int _batchTotal = 0;
   String _batchSection = '';
+  List<int> _failedPageIndices = [];
   bool _saving = false;
   String? _statusMsg;
 
@@ -160,33 +161,64 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
   void _mergeWithPreviousBox() {
     final sel = _selectedBox;
     final paper = _paper;
-    if (sel == null || paper == null) return;
+    final curPage = _currentPage;
+    if (sel == null || paper == null || curPage == null) return;
 
     DraftCropBoxModel? previous;
+    String? previousPageId;
     for (int pi = 0; pi <= _pageIndex; pi++) {
-      final pageBoxes = _boxesByPageId[paper.pages[pi].id] ?? const [];
+      final pid = paper.pages[pi].id;
+      final pageBoxes = _boxesByPageId[pid] ?? const [];
       for (final b in pageBoxes) {
         if (b.id == sel.id) break;
         previous = b;
+        previousPageId = pid;
       }
     }
-    if (previous == null) {
+    if (previous == null || previousPageId == null) {
       setState(() => _statusMsg = '前面没有可合并的题框');
       return;
     }
+    final prevBox = previous;
+
+    // Same page: union into ONE clean rectangle so split stems & (1)(2) become a single box!
+    if (previousPageId == curPage.id) {
+      final merged = prevBox.copyWith(
+        x1: prevBox.x1 < sel.x1 ? prevBox.x1 : sel.x1,
+        y1: prevBox.y1 < sel.y1 ? prevBox.y1 : sel.y1,
+        x2: prevBox.x2 > sel.x2 ? prevBox.x2 : sel.x2,
+        y2: prevBox.y2 > sel.y2 ? prevBox.y2 : sel.y2,
+        maxScore: prevBox.maxScore >= sel.maxScore ? prevBox.maxScore : sel.maxScore,
+      );
+      final list = List<DraftCropBoxModel>.from(_boxesByPageId[curPage.id] ?? const []);
+      final prevIdx = list.indexWhere((b) => b.id == prevBox.id);
+      if (prevIdx != -1) {
+        list[prevIdx] = merged;
+      }
+      list.removeWhere((b) => b.id == sel.id);
+      setState(() {
+        _boxesByPageId[curPage.id] = list;
+        _selectedBoxId = merged.id;
+        _statusMsg =
+            '已将同页拆开的题框直接合并为一个完整大框（${merged.paperSection.isNotEmpty ? '${merged.paperSection} · ' : ''}第 ${merged.questionNo} 题）';
+      });
+      return;
+    }
+
+    // Cross-page: link via shared groupKey so backend stitches both crops vertically
     _updateBox(
       sel.copyWith(
-        paperSection: previous.paperSection,
-        questionNo: previous.questionNo,
-        groupKey: previous.groupKey,
-        questionType: previous.questionType,
-        maxScore: previous.maxScore,
-        label: '${previous.label}（续）',
+        paperSection: prevBox.paperSection,
+        questionNo: prevBox.questionNo,
+        groupKey: prevBox.groupKey,
+        questionType: prevBox.questionType,
+        maxScore: prevBox.maxScore,
+        label: '${prevBox.label}（续）',
       ),
     );
     setState(
       () => _statusMsg =
-          '已将当前框合并到${previous!.paperSection.isNotEmpty ? '${previous.paperSection} · ' : ''}第 ${previous.questionNo} 题，确认切题后将自动拼接为一张完整长图',
+          '已将当前框跨页合并到${prevBox.paperSection.isNotEmpty ? '${prevBox.paperSection} · ' : ''}第 ${prevBox.questionNo} 题，确认切题后将自动拼接为一张完整长图',
     );
   }
 
@@ -444,7 +476,8 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
 
     var runningSection = _findPreviousSectionBefore(targetIndices.first);
     var completed = 0;
-    var failed = 0;
+    final failedIndices = <int>[];
+    var lastError = '';
     var lastModel = '';
 
     setState(() {
@@ -453,13 +486,18 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
       _batchDone = 0;
       _batchTotal = targetIndices.length;
       _batchSection = runningSection;
+      _failedPageIndices = [];
       _statusMsg =
-          '开始逐页 AI 切题（共 ${targetIndices.length} 页，每页自动保存，不会超时）…';
+          '开始逐页 AI 切题（共 ${targetIndices.length} 页，每页自动保存并带失败重试，不会超时）…';
     });
 
     for (final idx in targetIndices) {
       if (_cancelBatchCrop || !mounted) break;
       final page = pages[idx];
+      // Re-sync runningSection from nearest preceding cropped page when targetIndices is sparse
+      if (idx > 0 && runningSection.isEmpty) {
+        runningSection = _findPreviousSectionBefore(idx);
+      }
       setState(() {
         _pageIndex = idx;
         _selectedBoxId = _boxesByPageId[page.id]?.firstOrNull?.id;
@@ -467,52 +505,72 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
             '正在 AI 切第 ${page.pageNum} 页（进度 $completed / ${targetIndices.length}'
             '${runningSection.isNotEmpty ? ' · 当前子卷：$runningSection' : ''} · 累计 $_totalBoxCount 题）…';
       });
-      try {
-        final res = await ref.read(examsRepositoryProvider).autoCropPaper(
-              widget.paperId,
-              pageId: page.id,
-              previousSection: runningSection,
-            );
-        lastModel = res.modelUsed;
-        for (final p in res.pages) {
-          if (p.id == page.id) {
-            _boxesByPageId[p.id] = List<DraftCropBoxModel>.from(p.draftBoxes);
+      var pageOk = false;
+      for (var attempt = 0; attempt < 2; attempt++) {
+        if (_cancelBatchCrop || !mounted) break;
+        try {
+          final res = await ref.read(examsRepositoryProvider).autoCropPaper(
+                widget.paperId,
+                pageId: page.id,
+                previousSection: runningSection,
+              );
+          lastModel = res.modelUsed;
+          for (final p in res.pages) {
+            if (p.id == page.id) {
+              _boxesByPageId[p.id] = List<DraftCropBoxModel>.from(p.draftBoxes);
+            }
+          }
+          final pageBoxes = _boxesByPageId[page.id] ?? const <DraftCropBoxModel>[];
+          for (var j = pageBoxes.length - 1; j >= 0; j--) {
+            final sec = pageBoxes[j].paperSection.trim();
+            if (sec.isNotEmpty) {
+              runningSection = sec;
+              break;
+            }
+          }
+          pageOk = true;
+          completed++;
+          if (mounted) {
+            setState(() {
+              _batchDone = completed + failedIndices.length;
+              _batchSection = runningSection;
+              _selectedBoxId = pageBoxes.firstOrNull?.id;
+            });
+          }
+          break;
+        } catch (e) {
+          lastError = e.toString();
+          if (attempt == 0 && !_cancelBatchCrop && mounted) {
+            setState(() {
+              _statusMsg = '第 ${page.pageNum} 页请求波动，2 秒后自动重试一次…';
+            });
+            await Future<void>.delayed(const Duration(seconds: 2));
           }
         }
-        final pageBoxes = _boxesByPageId[page.id] ?? const <DraftCropBoxModel>[];
-        for (var j = pageBoxes.length - 1; j >= 0; j--) {
-          final sec = pageBoxes[j].paperSection.trim();
-          if (sec.isNotEmpty) {
-            runningSection = sec;
-            break;
-          }
-        }
-        completed++;
+      }
+      if (!pageOk && !_cancelBatchCrop) {
+        failedIndices.add(idx);
         if (mounted) {
-          setState(() {
-            _batchDone = completed + failed;
-            _batchSection = runningSection;
-            _selectedBoxId = pageBoxes.firstOrNull?.id;
-          });
-        }
-      } catch (_) {
-        failed++;
-        if (mounted) {
-          setState(() => _batchDone = completed + failed);
+          setState(() => _batchDone = completed + failedIndices.length);
         }
       }
     }
 
     if (mounted) {
       final wasCancelled = _cancelBatchCrop;
+      final failedNums =
+          failedIndices.map((i) => pages[i].pageNum.toString()).join('、');
       setState(() {
         _aiCropping = false;
         _cancelBatchCrop = false;
         _batchTotal = 0;
+        _failedPageIndices = failedIndices;
         _statusMsg = wasCancelled
             ? '已暂停批量切题（已完成 $completed 页并自动保存，累计 $_totalBoxCount 个题框）'
-            : '批量 AI 切题完成（成功 $completed 页${failed > 0 ? '，跳过失败 $failed 页' : ''}'
-                '${lastModel.isNotEmpty ? ' · 模型：$lastModel' : ''} · 累计 $_totalBoxCount 个题框，点右上角「确认切题」即可刷题）';
+            : '批量 AI 切题完成（成功 $completed 页'
+                '${failedIndices.isNotEmpty ? '，失败 ${failedIndices.length} 页：第 $failedNums 页' : ''}'
+                '${lastModel.isNotEmpty ? ' · 模型：$lastModel' : ''} · 累计 $_totalBoxCount 个题框'
+                '${failedIndices.isNotEmpty && lastError.isNotEmpty ? '；最近报错：$lastError' : '，点右上角「确认切题」即可刷题'}）';
       });
     }
   }
@@ -566,6 +624,7 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
   Future<void> _editSelectedMeta() async {
     final sel = _selectedBox;
     final page = _currentPage;
+    final pages = _paper?.pages ?? const <ExamPageModel>[];
     if (sel == null || page == null) return;
     final secCtrl = TextEditingController(text: sel.paperSection);
     final noCtrl = TextEditingController(text: sel.questionNo);
@@ -573,8 +632,11 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
       text: sel.maxScore > 0 ? sel.maxScore.toStringAsFixed(0) : '',
     );
     final groupCtrl = TextEditingController(text: sel.groupKey);
+    final endPageDefault = (_pageIndex + 6).clamp(_pageIndex + 1, pages.length);
+    final endPageCtrl = TextEditingController(text: '$endPageDefault');
     String qtype = sel.questionType;
     bool applySectionToPage = false;
+    bool applySectionToRange = false;
 
     await showDialog<void>(
       context: context,
@@ -589,7 +651,7 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
                   controller: secCtrl,
                   decoration: const InputDecoration(
                     labelText: '所属子卷 / 套卷名（合集 PDF 防题号冲突，可留空）',
-                    hintText: '例如：2024期末A卷、模拟卷二',
+                    hintText: '例如：2024-12 概率论与数理统计B',
                   ),
                 ),
                 CheckboxListTile(
@@ -603,6 +665,34 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
                   onChanged: (v) =>
                       setLocal(() => applySectionToPage = v ?? false),
                 ),
+                if (pages.length > 1) ...[
+                  CheckboxListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      '批量改套卷前缀：第 ${page.pageNum} 页起至指定页',
+                      style: const TextStyle(fontSize: 12.5),
+                    ),
+                    value: applySectionToRange,
+                    onChanged: (v) => setLocal(() {
+                      applySectionToRange = v ?? false;
+                      if (applySectionToRange) applySectionToPage = true;
+                    }),
+                  ),
+                  if (applySectionToRange)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: TextField(
+                        controller: endPageCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: InputDecoration(
+                          labelText:
+                              '同步截止页码（${page.pageNum} ~ ${pages.length}）',
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                ],
                 TextField(
                   controller: noCtrl,
                   decoration: const InputDecoration(labelText: '题号（如 1、2(1)）'),
@@ -688,7 +778,28 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
                         : groupCtrl.text.trim(),
                   ),
                 );
-                if (applySectionToPage) {
+                if (applySectionToRange && pages.length > 1) {
+                  final endNum = (int.tryParse(endPageCtrl.text.trim()) ??
+                          endPageDefault)
+                      .clamp(page.pageNum, pages.length);
+                  var updatedPages = 0;
+                  for (var pi = _pageIndex; pi < endNum; pi++) {
+                    final pid = pages[pi].id;
+                    final list = List<DraftCropBoxModel>.from(
+                      _boxesByPageId[pid] ?? const [],
+                    );
+                    if (list.isEmpty) continue;
+                    for (var i = 0; i < list.length; i++) {
+                      list[i] = list[i].copyWith(paperSection: newSec);
+                    }
+                    _boxesByPageId[pid] = list;
+                    updatedPages++;
+                  }
+                  setState(() {
+                    _statusMsg =
+                        '已将第 ${page.pageNum} ~ $endNum 页（共 $updatedPages 页有题框页面）的子卷前缀统一更新为「$newSec」';
+                  });
+                } else if (applySectionToPage) {
                   final list = List<DraftCropBoxModel>.from(
                     _boxesByPageId[page.id] ?? const [],
                   );
@@ -709,6 +820,7 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
     noCtrl.dispose();
     scoreCtrl.dispose();
     groupCtrl.dispose();
+    endPageCtrl.dispose();
   }
 
   @override
@@ -1045,6 +1157,25 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
                                     ),
                                   ),
                                 ),
+                                if (!_aiCropping &&
+                                    _failedPageIndices.isNotEmpty) ...[
+                                  const SizedBox(width: 8),
+                                  FilledButton.tonalIcon(
+                                    style: FilledButton.styleFrom(
+                                      visualDensity: VisualDensity.compact,
+                                    ),
+                                    onPressed: () => _runBatchAutoCrop(
+                                      List<int>.from(_failedPageIndices),
+                                    ),
+                                    icon: const Icon(
+                                      Icons.refresh_rounded,
+                                      size: 16,
+                                    ),
+                                    label: Text(
+                                      '重试失败页 (${_failedPageIndices.length})',
+                                    ),
+                                  ),
+                                ],
                                 if (_aiCropping && _batchTotal > 1) ...[
                                   const SizedBox(width: 8),
                                   FilledButton.tonalIcon(

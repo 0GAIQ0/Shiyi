@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 
 import '../../../core/network/api_client.dart';
 import '../models/exam_models.dart';
+import '../widgets/ai_live_progress_card.dart';
 
 class ExamsRepository {
   ExamsRepository(this._api);
@@ -309,6 +310,25 @@ class ExamsRepository {
     }
   }
 
+  Future<AiLiveStageSnapshot?> fetchAiProgress(String jobId) async {
+    if (jobId.isEmpty) return null;
+    try {
+      final resp = await _api.dio.get<Map<String, dynamic>>(
+        '/exams/ai-progress/$jobId',
+        options: Options(receiveTimeout: const Duration(seconds: 6)),
+      );
+      final data = resp.data ?? const {};
+      if (data['found'] != true) return null;
+      return AiLiveStageSnapshot(
+        phase: data['phase'] as String? ?? 'preparing',
+        stage: data['stage'] as String? ?? '',
+        model: data['model'] as String? ?? '',
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<
       ({
         bool usedAi,
@@ -326,6 +346,7 @@ class ExamsRepository {
     String? providerId,
     String? pageId,
     String? previousSection,
+    String? jobId,
   }) async {
     try {
       final resp = await _api.dio.post<Map<String, dynamic>>(
@@ -336,7 +357,12 @@ class ExamsRepository {
           if (previousSection != null && previousSection.trim().isNotEmpty)
             'previous_section': previousSection.trim(),
         },
-        options: Options(receiveTimeout: const Duration(seconds: 120)),
+        options: Options(
+          receiveTimeout: const Duration(seconds: 120),
+          headers: {
+            if (jobId != null && jobId.isNotEmpty) 'X-Shiyi-Job-Id': jobId,
+          },
+        ),
       );
       final data = resp.data ?? const {};
       return (
@@ -373,6 +399,7 @@ class ExamsRepository {
     required List<(String filename, Uint8List bytes)> files,
     bool autoExtract = true,
     String sectionName = '',
+    String? jobId,
   }) async {
     try {
       final form = FormData();
@@ -391,6 +418,9 @@ class ExamsRepository {
         options: Options(
           sendTimeout: const Duration(seconds: 180),
           receiveTimeout: const Duration(seconds: 240),
+          headers: {
+            if (jobId != null && jobId.isNotEmpty) 'X-Shiyi-Job-Id': jobId,
+          },
         ),
       );
       final data = resp.data ?? const {};
@@ -500,6 +530,7 @@ class ExamsRepository {
     String correctedTranscription = '',
     double maxScore = 0.0,
     String? providerId,
+    String? jobId,
     List<(String filename, Uint8List bytes)> answerImages = const [],
   }) async {
     try {
@@ -526,6 +557,9 @@ class ExamsRepository {
         options: Options(
           sendTimeout: const Duration(seconds: 120),
           receiveTimeout: const Duration(seconds: 180),
+          headers: {
+            if (jobId != null && jobId.isNotEmpty) 'X-Shiyi-Job-Id': jobId,
+          },
         ),
       );
       return ExamAttemptModel.fromJson(resp.data!);
@@ -539,6 +573,7 @@ class ExamsRepository {
     String userPrompt = '',
     String referenceAnswer = '',
     String? providerId,
+    String? jobId,
   }) async {
     try {
       final resp = await _api.dio.post<Map<String, dynamic>>(
@@ -549,7 +584,12 @@ class ExamsRepository {
           if (providerId != null && providerId.isNotEmpty)
             'provider_id': providerId,
         },
-        options: Options(receiveTimeout: const Duration(seconds: 180)),
+        options: Options(
+          receiveTimeout: const Duration(seconds: 180),
+          headers: {
+            if (jobId != null && jobId.isNotEmpty) 'X-Shiyi-Job-Id': jobId,
+          },
+        ),
       );
       return ExamAttemptModel.fromJson(resp.data!);
     } catch (e) {
@@ -561,6 +601,7 @@ class ExamsRepository {
     required String attemptId,
     required String message,
     String? providerId,
+    String? jobId,
   }) async {
     try {
       final resp = await _api.dio.post<Map<String, dynamic>>(
@@ -569,7 +610,12 @@ class ExamsRepository {
           'message': message,
           'provider_id': ?providerId,
         },
-        options: Options(receiveTimeout: const Duration(seconds: 120)),
+        options: Options(
+          receiveTimeout: const Duration(seconds: 120),
+          headers: {
+            if (jobId != null && jobId.isNotEmpty) 'X-Shiyi-Job-Id': jobId,
+          },
+        ),
       );
       return ExamAttemptModel.fromJson(resp.data!);
     } catch (e) {
@@ -658,6 +704,7 @@ class ExamsRepository {
     bool includeNotes = true,
     double maxScore = 0.0,
     String? providerId,
+    String? jobId,
     List<(String filename, Uint8List bytes)> noteinImages = const [],
   }) async {
     try {
@@ -684,6 +731,9 @@ class ExamsRepository {
         options: Options(
           sendTimeout: const Duration(seconds: 120),
           receiveTimeout: const Duration(seconds: 180),
+          headers: {
+            if (jobId != null && jobId.isNotEmpty) 'X-Shiyi-Job-Id': jobId,
+          },
         ),
       );
       return NotebookLookupResultModel.fromJson(resp.data!);

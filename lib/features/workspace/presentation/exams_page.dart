@@ -15,6 +15,8 @@ import '../../exams/models/exam_models.dart';
 import '../../exams/presentation/mistake_to_flashcard_dialog.dart';
 import '../../exams/presentation/upload_exam_sheet.dart';
 import '../../exams/providers/exams_provider.dart';
+import '../../exams/widgets/ai_live_progress_card.dart';
+import '../../exams/widgets/exam_image_lightbox.dart';
 import '../../exams/widgets/exam_math_renderer.dart';
 
 class ExamsPage extends ConsumerStatefulWidget {
@@ -1259,9 +1261,17 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                           : (v) => setLocal(() => autoExtract = v),
                     ),
                     if (uploading)
-                      const Padding(
-                        padding: EdgeInsets.only(bottom: 8),
-                        child: LinearProgressIndicator(minHeight: 3),
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: AiLiveProgressCard(
+                          kind: AiActivityKind.answerKey,
+                          compact: true,
+                          modelHint: ref
+                                  .read(aiProvidersProvider)
+                                  .defaultProvider
+                                  ?.cropModel ??
+                              '',
+                        ),
                       ),
                     if (feedbackMsg != null)
                       Container(
@@ -1307,30 +1317,23 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                               children: [
                                 InkWell(
                                   borderRadius: BorderRadius.circular(10),
-                                  onTap: () => showDialog<void>(
-                                    context: ctx,
-                                    builder: (zCtx) => Dialog(
-                                      insetPadding: const EdgeInsets.all(16),
-                                      child: Stack(
-                                        children: [
-                                          InteractiveViewer(
-                                            minScale: 0.8,
-                                            maxScale: 5.0,
-                                            child: Image.network(fullUrl),
+                                  onTap: () {
+                                    final allUrls = currentPaper
+                                        .answerKeyImageUrls
+                                        .map(
+                                          (u) => resolveAbsoluteMediaUrl(
+                                            serverBaseUrl,
+                                            u,
                                           ),
-                                          Positioned(
-                                            top: 8,
-                                            right: 8,
-                                            child: IconButton.filled(
-                                              onPressed: () =>
-                                                  Navigator.of(zCtx).pop(),
-                                              icon: const Icon(Icons.close),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
+                                        )
+                                        .toList();
+                                    showExamImageLightbox(
+                                      ctx,
+                                      imageUrls: allUrls,
+                                      initialIndex: idx,
+                                      title: '${currentPaper.title} · 参考答案原图',
+                                    );
+                                  },
                                   child: ClipRRect(
                                     borderRadius: BorderRadius.circular(10),
                                     child: Container(
@@ -2448,6 +2451,24 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                 onPressed: () => _copyQuestionCode(q.displayCode),
               ),
               const SizedBox(width: 6),
+              if (q.croppedImageUrls.isNotEmpty)
+                IconButton(
+                  tooltip: '全屏放大查看原题',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => showExamImageLightbox(
+                    context,
+                    imageUrls: q.croppedImageUrls
+                        .map((u) => resolveAbsoluteMediaUrl(serverBaseUrl, u))
+                        .toList(),
+                    title:
+                        '${q.sectionName.isNotEmpty ? '${q.sectionName} · ' : ''}第 ${q.questionNo} 题 · 原题高清放大',
+                  ),
+                  icon: Icon(
+                    Icons.zoom_in_rounded,
+                    size: 20,
+                    color: scheme.primary,
+                  ),
+                ),
               IconButton(
                 tooltip: q.isWrongBook ? '移出错题本' : '加入错题本',
                 visualDensity: VisualDensity.compact,
@@ -2471,25 +2492,84 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
           ),
           const SizedBox(height: 10),
           if (q.croppedImageUrls.isNotEmpty) ...[
-            for (final url in q.croppedImageUrls)
-              ClipRRect(
-                borderRadius: BorderRadius.circular(12),
-                child: Container(
-                  constraints: const BoxConstraints(maxHeight: 380),
-                  decoration: BoxDecoration(
-                    color: scheme.surfaceContainerLow,
-                    border: Border.all(color: scheme.outlineVariant),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: InteractiveViewer(
-                    minScale: 0.8,
-                    maxScale: 4.0,
-                    child: Image.network(
-                      resolveAbsoluteMediaUrl(serverBaseUrl, url),
-                      fit: BoxFit.contain,
-                      errorBuilder: (_, _, _) => const Padding(
-                        padding: EdgeInsets.all(24),
-                        child: Center(child: Text('原题裁剪图加载中')),
+            for (int imgIdx = 0; imgIdx < q.croppedImageUrls.length; imgIdx++)
+              Padding(
+                padding: EdgeInsets.only(
+                  bottom: imgIdx < q.croppedImageUrls.length - 1 ? 8 : 0,
+                ),
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.zoomIn,
+                  child: GestureDetector(
+                    onTap: () => showExamImageLightbox(
+                      context,
+                      imageUrls: q.croppedImageUrls
+                          .map(
+                            (u) => resolveAbsoluteMediaUrl(serverBaseUrl, u),
+                          )
+                          .toList(),
+                      initialIndex: imgIdx,
+                      title:
+                        '${q.sectionName.isNotEmpty ? '${q.sectionName} · ' : ''}第 ${q.questionNo} 题 · 原题高清放大',
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: Container(
+                        width: double.infinity,
+                        constraints: const BoxConstraints(maxHeight: 380),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          border: Border.all(color: scheme.outlineVariant),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Stack(
+                          alignment: Alignment.center,
+                          children: [
+                            Image.network(
+                              resolveAbsoluteMediaUrl(
+                                serverBaseUrl,
+                                q.croppedImageUrls[imgIdx],
+                              ),
+                              fit: BoxFit.contain,
+                              errorBuilder: (_, _, _) => const Padding(
+                                padding: EdgeInsets.all(24),
+                                child: Center(child: Text('原题裁剪图加载中')),
+                              ),
+                            ),
+                            Positioned(
+                              right: 8,
+                              bottom: 8,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 9,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.62),
+                                  borderRadius: BorderRadius.circular(16),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.zoom_in_rounded,
+                                      size: 14,
+                                      color: Colors.white,
+                                    ),
+                                    SizedBox(width: 4),
+                                    Text(
+                                      '点击放大',
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -2742,12 +2822,27 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                   label: Text(
                     state.grading
                         ? (_answerMode == 0
-                            ? 'AI 正在逐步骤审阅推导…'
-                            : 'AI 正在审题并生成分步详解…')
+                            ? 'AI 老师批改中…'
+                            : 'AI 老师解答中…')
                         : (_answerMode == 0 ? '提交 AI 分步批改' : 'AI 直接解答本题'),
                   ),
                 ),
               ),
+              if (state.grading) ...[
+                const SizedBox(height: 10),
+                AiLiveProgressCard(
+                  kind: _answerMode == 0
+                      ? AiActivityKind.grade
+                      : AiActivityKind.solve,
+                  jobId: state.gradingJobId,
+                  pollProgress: ref.read(examsProvider.notifier).pollAiProgress,
+                  modelHint: ref
+                          .watch(aiProvidersProvider)
+                          .defaultProvider
+                          ?.gradeModel ??
+                      '',
+                ),
+              ],
             ],
           ),
         ),
@@ -2970,6 +3065,20 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
               ),
             ],
           ),
+          if (state.followupLoading) ...[
+            const SizedBox(height: 10),
+            AiLiveProgressCard(
+              kind: AiActivityKind.followup,
+              jobId: state.followupJobId,
+              pollProgress: ref.read(examsProvider.notifier).pollAiProgress,
+              modelHint: ref
+                      .watch(aiProvidersProvider)
+                      .defaultProvider
+                      ?.gradeModel ??
+                  '',
+              compact: true,
+            ),
+          ],
         ],
       ),
     );
@@ -3191,11 +3300,24 @@ class _ExamsPageState extends ConsumerState<ExamsPage> {
                       : const Icon(Icons.bolt_rounded),
                   label: Text(
                     state.lookupLoading
-                        ? '正在低 Token 定向定位并解答…'
+                        ? 'AI 老师速查解答中…'
                         : '定向定位单题并让 AI 解答',
                   ),
                 ),
               ),
+              if (state.lookupLoading) ...[
+                const SizedBox(height: 10),
+                AiLiveProgressCard(
+                  kind: AiActivityKind.notebookLookup,
+                  jobId: state.lookupJobId,
+                  pollProgress: ref.read(examsProvider.notifier).pollAiProgress,
+                  modelHint: ref
+                          .watch(aiProvidersProvider)
+                          .defaultProvider
+                          ?.gradeModel ??
+                      '',
+                ),
+              ],
             ],
           ),
         ),

@@ -6,6 +6,7 @@ import '../../auth/providers/auth_provider.dart';
 import '../../cards/providers/cards_provider.dart';
 import '../models/exam_models.dart';
 import '../providers/exams_provider.dart';
+import '../widgets/ai_live_progress_card.dart';
 
 class CropWorkbenchScreen extends ConsumerStatefulWidget {
   const CropWorkbenchScreen({super.key, required this.paperId});
@@ -31,6 +32,7 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
   List<int> _failedPageIndices = [];
   bool _saving = false;
   String? _statusMsg;
+  String? _activeCropJobId;
 
   static const _boxPalette = [
     Color(0xFF1A73E8),
@@ -284,20 +286,22 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
     final page = _currentPage;
     if (page == null) return;
     final prevSec = _findPreviousSectionBefore(_pageIndex);
+    final jobId = 'crop_${DateTime.now().microsecondsSinceEpoch}';
     setState(() {
       _aiCropping = true;
+      _activeCropJobId = jobId;
       _cancelBatchCrop = false;
       _batchDone = 0;
       _batchTotal = 1;
       _batchSection = prevSec;
-      _statusMsg =
-          '正在调用视觉模型识别第 ${page.pageNum} 页题目（自动读取左侧竖排装订线套卷时间、题型与分值）…';
+      _statusMsg = '正在识别第 ${page.pageNum} 页题目…';
     });
     try {
       final res = await ref.read(examsRepositoryProvider).autoCropPaper(
             widget.paperId,
             pageId: page.id,
             previousSection: prevSec,
+            jobId: jobId,
           );
       for (final p in res.pages) {
         if (p.id == page.id) {
@@ -312,6 +316,7 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
       if (mounted) {
         setState(() {
           _aiCropping = false;
+          _activeCropJobId = null;
           _batchTotal = 0;
           _selectedBoxId = _currentBoxes.firstOrNull?.id;
           if (res.message.isNotEmpty) {
@@ -327,6 +332,7 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
       if (mounted) {
         setState(() {
           _aiCropping = false;
+          _activeCropJobId = null;
           _batchTotal = 0;
           _statusMsg = 'AI 切题失败：$e';
         });
@@ -517,11 +523,14 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
       var pageOk = false;
       for (var attempt = 0; attempt < 2; attempt++) {
         if (_cancelBatchCrop || !mounted) break;
+        final jobId = 'crop_${DateTime.now().microsecondsSinceEpoch}';
+        if (mounted) setState(() => _activeCropJobId = jobId);
         try {
           final res = await ref.read(examsRepositoryProvider).autoCropPaper(
                 widget.paperId,
                 pageId: page.id,
                 previousSection: runningSection,
+                jobId: jobId,
               );
           lastModel = res.modelUsed;
           for (final p in res.pages) {
@@ -584,6 +593,7 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
           failedIndices.map((i) => pages[i].pageNum.toString()).join('、');
       setState(() {
         _aiCropping = false;
+        _activeCropJobId = null;
         _cancelBatchCrop = false;
         _batchTotal = 0;
         _failedPageIndices = failedIndices;
@@ -1222,6 +1232,18 @@ class _CropWorkbenchScreenState extends ConsumerState<CropWorkbenchScreen> {
                                 ],
                               ],
                             ),
+                            if (_aiCropping) ...[
+                              const SizedBox(height: 6),
+                              AiLiveProgressCard(
+                                kind: AiActivityKind.crop,
+                                jobId: _activeCropJobId,
+                                pollProgress: ref
+                                    .read(examsRepositoryProvider)
+                                    .fetchAiProgress,
+                                modelHint: activeAi?.cropModel ?? '',
+                                compact: true,
+                              ),
+                            ],
                             if (_aiCropping && _batchTotal > 1) ...[
                               const SizedBox(height: 6),
                               LinearProgressIndicator(

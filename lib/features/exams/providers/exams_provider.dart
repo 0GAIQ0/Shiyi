@@ -6,6 +6,7 @@ import '../../auth/providers/auth_provider.dart';
 import '../../cards/providers/cards_provider.dart';
 import '../data/exams_repository.dart';
 import '../models/exam_models.dart';
+import '../widgets/ai_live_progress_card.dart';
 
 final examsRepositoryProvider = Provider<ExamsRepository>((ref) {
   return ExamsRepository(ref.watch(apiClientProvider));
@@ -353,6 +354,9 @@ class ExamsState {
     this.grading = false,
     this.lookupLoading = false,
     this.followupLoading = false,
+    this.gradingJobId,
+    this.lookupJobId,
+    this.followupJobId,
     this.errorMessage,
     this.statusBanner,
   });
@@ -367,6 +371,9 @@ class ExamsState {
   final bool grading;
   final bool lookupLoading;
   final bool followupLoading;
+  final String? gradingJobId;
+  final String? lookupJobId;
+  final String? followupJobId;
   final String? errorMessage;
   final String? statusBanner;
 
@@ -384,6 +391,12 @@ class ExamsState {
     bool? grading,
     bool? lookupLoading,
     bool? followupLoading,
+    String? gradingJobId,
+    bool clearGradingJobId = false,
+    String? lookupJobId,
+    bool clearLookupJobId = false,
+    String? followupJobId,
+    bool clearFollowupJobId = false,
     String? errorMessage,
     bool clearError = false,
     String? statusBanner,
@@ -403,6 +416,14 @@ class ExamsState {
       grading: grading ?? this.grading,
       lookupLoading: lookupLoading ?? this.lookupLoading,
       followupLoading: followupLoading ?? this.followupLoading,
+      gradingJobId: clearGradingJobId
+          ? null
+          : (gradingJobId ?? this.gradingJobId),
+      lookupJobId:
+          clearLookupJobId ? null : (lookupJobId ?? this.lookupJobId),
+      followupJobId: clearFollowupJobId
+          ? null
+          : (followupJobId ?? this.followupJobId),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       statusBanner: clearBanner ? null : (statusBanner ?? this.statusBanner),
     );
@@ -599,6 +620,7 @@ class ExamsNotifier extends Notifier<ExamsState> {
     required List<(String filename, Uint8List bytes)> files,
     bool autoExtract = true,
     String sectionName = '',
+    String? jobId,
   }) async {
     if (_isPreview || files.isEmpty) return null;
     try {
@@ -607,6 +629,7 @@ class ExamsNotifier extends Notifier<ExamsState> {
         files: files,
         autoExtract: autoExtract,
         sectionName: sectionName,
+        jobId: jobId,
       );
       final papers = await _repo.listPapers();
       ExamQuestionModel? refreshedActiveQ = state.activeQuestion;
@@ -690,6 +713,14 @@ class ExamsNotifier extends Notifier<ExamsState> {
     }
   }
 
+  String _newJobId(String prefix) =>
+      '${prefix}_${DateTime.now().microsecondsSinceEpoch}';
+
+  Future<AiLiveStageSnapshot?> pollAiProgress(String jobId) {
+    if (_isPreview) return Future.value(null);
+    return _repo.fetchAiProgress(jobId);
+  }
+
   Future<bool> submitForGrading({
     required String questionId,
     String answerText = '',
@@ -702,7 +733,12 @@ class ExamsNotifier extends Notifier<ExamsState> {
       state = state.copyWith(statusBanner: '离线预览模式下无法调用外部 AI 接口，请登录后在设置中配置 BYOK Key');
       return false;
     }
-    state = state.copyWith(grading: true, clearError: true);
+    final jobId = _newJobId('grade');
+    state = state.copyWith(
+      grading: true,
+      gradingJobId: jobId,
+      clearError: true,
+    );
     try {
       await _repo.gradeQuestion(
         questionId: questionId,
@@ -710,6 +746,7 @@ class ExamsNotifier extends Notifier<ExamsState> {
         referenceAnswer: referenceAnswer,
         correctedTranscription: correctedTranscription,
         maxScore: maxScore,
+        jobId: jobId,
         answerImages: answerImages,
       );
       final refreshedQ = await _repo.getQuestionDetail(questionId);
@@ -720,11 +757,16 @@ class ExamsNotifier extends Notifier<ExamsState> {
         mistakes: mistakes,
         papers: papers,
         grading: false,
+        clearGradingJobId: true,
         statusBanner: 'AI 分步批改完成！如发现转写有误可点击「纠偏重判」',
       );
       return true;
     } catch (e) {
-      state = state.copyWith(grading: false, errorMessage: e.toString());
+      state = state.copyWith(
+        grading: false,
+        clearGradingJobId: true,
+        errorMessage: e.toString(),
+      );
       return false;
     }
   }
@@ -738,12 +780,18 @@ class ExamsNotifier extends Notifier<ExamsState> {
       state = state.copyWith(statusBanner: '离线预览模式下无法调用外部 AI 接口，请登录后在设置中配置 BYOK Key');
       return false;
     }
-    state = state.copyWith(grading: true, clearError: true);
+    final jobId = _newJobId('solve');
+    state = state.copyWith(
+      grading: true,
+      gradingJobId: jobId,
+      clearError: true,
+    );
     try {
       await _repo.solveQuestion(
         questionId: questionId,
         userPrompt: userPrompt,
         referenceAnswer: referenceAnswer,
+        jobId: jobId,
       );
       final refreshedQ = await _repo.getQuestionDetail(questionId);
       final papers = await _repo.listPapers();
@@ -751,11 +799,16 @@ class ExamsNotifier extends Notifier<ExamsState> {
         activeQuestion: refreshedQ,
         papers: papers,
         grading: false,
+        clearGradingJobId: true,
         statusBanner: 'AI 详细解答已生成！你可以继续在下方追问或一键转为 FSRS 闪卡',
       );
       return true;
     } catch (e) {
-      state = state.copyWith(grading: false, errorMessage: e.toString());
+      state = state.copyWith(
+        grading: false,
+        clearGradingJobId: true,
+        errorMessage: e.toString(),
+      );
       return false;
     }
   }
@@ -773,13 +826,19 @@ class ExamsNotifier extends Notifier<ExamsState> {
       );
       return false;
     }
-    state = state.copyWith(lookupLoading: true, clearError: true);
+    final jobId = _newJobId('lookup');
+    state = state.copyWith(
+      lookupLoading: true,
+      lookupJobId: jobId,
+      clearError: true,
+    );
     try {
       final res = await _repo.notebookLookup(
         query: query,
         mode: mode,
         includeNotes: includeNotes,
         maxScore: maxScore,
+        jobId: jobId,
         noteinImages: noteinImages,
       );
       final mistakes = await _repo.listMistakes();
@@ -792,32 +851,54 @@ class ExamsNotifier extends Notifier<ExamsState> {
         papers: papers,
         catalog: catalog,
         lookupLoading: false,
+        clearLookupJobId: true,
         statusBanner: res.tokenSavingsNote,
       );
       return true;
     } catch (e) {
-      state = state.copyWith(lookupLoading: false, errorMessage: e.toString());
+      state = state.copyWith(
+        lookupLoading: false,
+        clearLookupJobId: true,
+        errorMessage: e.toString(),
+      );
       return false;
     }
   }
 
   Future<void> sendFollowup(String attemptId, String message) async {
     if (_isPreview || message.trim().isEmpty) return;
-    state = state.copyWith(followupLoading: true, clearError: true);
+    final jobId = _newJobId('followup');
+    state = state.copyWith(
+      followupLoading: true,
+      followupJobId: jobId,
+      clearError: true,
+    );
     try {
-      await _repo.sendFollowup(attemptId: attemptId, message: message.trim());
+      await _repo.sendFollowup(
+        attemptId: attemptId,
+        message: message.trim(),
+        jobId: jobId,
+      );
       if (state.activeQuestion != null) {
         final refreshedQ =
             await _repo.getQuestionDetail(state.activeQuestion!.id);
         state = state.copyWith(
           activeQuestion: refreshedQ,
           followupLoading: false,
+          clearFollowupJobId: true,
         );
       } else {
-        state = state.copyWith(followupLoading: false);
+        state = state.copyWith(
+          followupLoading: false,
+          clearFollowupJobId: true,
+        );
       }
     } catch (e) {
-      state = state.copyWith(followupLoading: false, errorMessage: e.toString());
+      state = state.copyWith(
+        followupLoading: false,
+        clearFollowupJobId: true,
+        errorMessage: e.toString(),
+      );
     }
   }
 

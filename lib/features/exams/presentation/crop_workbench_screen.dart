@@ -1352,18 +1352,24 @@ class _InteractiveBoxOverlay extends StatelessWidget {
     final width = ((box.x2 - box.x1) / 1000.0) * canvasWidth;
     final height = ((box.y2 - box.y1) / 1000.0) * canvasHeight;
 
+    final shortSec = box.paperSection.length > 14
+        ? '${box.paperSection.substring(0, 14)}…'
+        : box.paperSection;
     final tagParts = <String>[
-      if (box.paperSection.isNotEmpty) box.paperSection,
+      if (shortSec.isNotEmpty) shortSec,
       '第${box.questionNo}题',
       questionTypeLabel(box.questionType),
       if (box.maxScore > 0) '${box.maxScore.toStringAsFixed(0)}分',
     ];
+    final boxWidth = width.clamp(24.0, canvasWidth);
+    final boxHeight = height.clamp(24.0, canvasHeight);
+    final floatAbove = top >= 20;
 
     return Positioned(
       left: left,
       top: top,
-      width: width.clamp(24.0, canvasWidth),
-      height: height.clamp(24.0, canvasHeight),
+      width: boxWidth,
+      height: boxHeight,
       child: Stack(
         clipBehavior: Clip.none,
         children: [
@@ -1389,34 +1395,41 @@ class _InteractiveBoxOverlay extends StatelessWidget {
               },
               child: Container(
                 decoration: BoxDecoration(
-                  color: color.withValues(alpha: selected ? 0.18 : 0.08),
+                  color: color.withValues(alpha: selected ? 0.14 : 0.06),
                   border: Border.all(
                     color: color,
-                    width: selected ? 2.5 : 1.5,
+                    width: selected ? 2.4 : 1.5,
                   ),
-                  borderRadius: BorderRadius.circular(6),
+                  borderRadius: BorderRadius.circular(5),
                 ),
-                child: Align(
-                  alignment: Alignment.topLeft,
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: color,
-                      borderRadius: const BorderRadius.only(
-                        topLeft: Radius.circular(4),
-                        bottomRight: Radius.circular(6),
-                      ),
-                    ),
-                    child: Text(
-                      tagParts.join(' · '),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w700,
-                      ),
+              ),
+            ),
+          ),
+          // Floating pill sits OUTSIDE above the box border so line 1 of the question is never obscured
+          Positioned(
+            left: floatAbove ? 0 : (selected ? 18 : 2),
+            top: floatAbove ? -19 : 2,
+            child: IgnorePointer(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: (canvasWidth - left - 6).clamp(90.0, canvasWidth),
+                ),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                  decoration: BoxDecoration(
+                    color: color.withValues(alpha: floatAbove ? 0.94 : 0.82),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    tagParts.join(' · '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      height: 1.25,
                     ),
                   ),
                 ),
@@ -1424,12 +1437,49 @@ class _InteractiveBoxOverlay extends StatelessWidget {
             ),
           ),
           if (selected) ...[
+            // Four-edge midpoint handles for effortless single-axis resizing
+            _EdgeHandle(
+              alignment: Alignment.topCenter,
+              horizontal: true,
+              color: color,
+              onDrag: (d) {
+                final ny1 = (box.y1 + _dyToNorm(d.dy)).clamp(0, box.y2 - 30);
+                onChange(box.copyWith(y1: ny1));
+              },
+            ),
+            _EdgeHandle(
+              alignment: Alignment.bottomCenter,
+              horizontal: true,
+              color: color,
+              onDrag: (d) {
+                final ny2 = (box.y2 + _dyToNorm(d.dy)).clamp(box.y1 + 30, 1000);
+                onChange(box.copyWith(y2: ny2));
+              },
+            ),
+            _EdgeHandle(
+              alignment: Alignment.centerLeft,
+              horizontal: false,
+              color: color,
+              onDrag: (d) {
+                final nx1 = (box.x1 + _dxToNorm(d.dx)).clamp(0, box.x2 - 30);
+                onChange(box.copyWith(x1: nx1));
+              },
+            ),
+            _EdgeHandle(
+              alignment: Alignment.centerRight,
+              horizontal: false,
+              color: color,
+              onDrag: (d) {
+                final nx2 = (box.x2 + _dxToNorm(d.dx)).clamp(box.x1 + 30, 1000);
+                onChange(box.copyWith(x2: nx2));
+              },
+            ),
             _CornerHandle(
               alignment: Alignment.topLeft,
               color: color,
               onDrag: (d) {
-                final nx1 = (box.x1 + _dxToNorm(d.dx)).clamp(0, box.x2 - 40);
-                final ny1 = (box.y1 + _dyToNorm(d.dy)).clamp(0, box.y2 - 40);
+                final nx1 = (box.x1 + _dxToNorm(d.dx)).clamp(0, box.x2 - 30);
+                final ny1 = (box.y1 + _dyToNorm(d.dy)).clamp(0, box.y2 - 30);
                 onChange(box.copyWith(x1: nx1, y1: ny1));
               },
             ),
@@ -1437,8 +1487,8 @@ class _InteractiveBoxOverlay extends StatelessWidget {
               alignment: Alignment.topRight,
               color: color,
               onDrag: (d) {
-                final nx2 = (box.x2 + _dxToNorm(d.dx)).clamp(box.x1 + 40, 1000);
-                final ny1 = (box.y1 + _dyToNorm(d.dy)).clamp(0, box.y2 - 40);
+                final nx2 = (box.x2 + _dxToNorm(d.dx)).clamp(box.x1 + 30, 1000);
+                final ny1 = (box.y1 + _dyToNorm(d.dy)).clamp(0, box.y2 - 30);
                 onChange(box.copyWith(x2: nx2, y1: ny1));
               },
             ),
@@ -1446,8 +1496,8 @@ class _InteractiveBoxOverlay extends StatelessWidget {
               alignment: Alignment.bottomLeft,
               color: color,
               onDrag: (d) {
-                final nx1 = (box.x1 + _dxToNorm(d.dx)).clamp(0, box.x2 - 40);
-                final ny2 = (box.y2 + _dyToNorm(d.dy)).clamp(box.y1 + 40, 1000);
+                final nx1 = (box.x1 + _dxToNorm(d.dx)).clamp(0, box.x2 - 30);
+                final ny2 = (box.y2 + _dyToNorm(d.dy)).clamp(box.y1 + 30, 1000);
                 onChange(box.copyWith(x1: nx1, y2: ny2));
               },
             ),
@@ -1455,13 +1505,51 @@ class _InteractiveBoxOverlay extends StatelessWidget {
               alignment: Alignment.bottomRight,
               color: color,
               onDrag: (d) {
-                final nx2 = (box.x2 + _dxToNorm(d.dx)).clamp(box.x1 + 40, 1000);
-                final ny2 = (box.y2 + _dyToNorm(d.dy)).clamp(box.y1 + 40, 1000);
+                final nx2 = (box.x2 + _dxToNorm(d.dx)).clamp(box.x1 + 30, 1000);
+                final ny2 = (box.y2 + _dyToNorm(d.dy)).clamp(box.y1 + 30, 1000);
                 onChange(box.copyWith(x2: nx2, y2: ny2));
               },
             ),
           ],
         ],
+      ),
+    );
+  }
+}
+
+class _EdgeHandle extends StatelessWidget {
+  const _EdgeHandle({
+    required this.alignment,
+    required this.horizontal,
+    required this.color,
+    required this.onDrag,
+  });
+
+  final Alignment alignment;
+  final bool horizontal;
+  final Color color;
+  final ValueChanged<Offset> onDrag;
+
+  @override
+  Widget build(BuildContext context) {
+    return Align(
+      alignment: alignment,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onPanUpdate: (d) => onDrag(d.delta),
+        child: Padding(
+          padding: const EdgeInsets.all(4),
+          child: Container(
+            width: horizontal ? 30 : 8,
+            height: horizontal ? 8 : 30,
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(color: color, width: 2),
+              boxShadow: const [BoxShadow(blurRadius: 3, color: Colors.black26)],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -1485,12 +1573,12 @@ class _CornerHandle extends StatelessWidget {
       child: GestureDetector(
         onPanUpdate: (d) => onDrag(d.delta),
         child: Container(
-          width: 22,
-          height: 22,
+          width: 18,
+          height: 18,
           decoration: BoxDecoration(
             color: Colors.white,
             shape: BoxShape.circle,
-            border: Border.all(color: color, width: 2.5),
+            border: Border.all(color: color, width: 2.2),
             boxShadow: const [BoxShadow(blurRadius: 3, color: Colors.black26)],
           ),
         ),
